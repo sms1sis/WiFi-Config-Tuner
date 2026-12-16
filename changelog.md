@@ -8,6 +8,7 @@
 ### Packaging and WebUI
 - Include `update.json` and `banner.png` with their references in `module.prop` when building a minimal module ZIP.
 - Arrange the Performance, Balanced, Stock, and Custom profile buttons in a responsive two-column layout to keep icons and labels inside their borders.
+- Bound diagnostic/system-command waits to two seconds and skip sysfs symlink directories during WCSS detection, so slow or unavailable Android tools cannot leave Driver or Debug queries waiting indefinitely.
 
 ### Notes
 - Android cross-compilation and on-device validation are required before installing; host Rust tests do not verify device-specific Android commands or root-manager behavior.

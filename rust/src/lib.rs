@@ -1,16 +1,17 @@
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 static TEMP_FILE_SEQUENCE: AtomicUsize = AtomicUsize::new(0);
 const SNAPSHOT_LIMIT: usize = 20;
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(2);
 const WLAN_DEVICE: &str = "/sys/class/net/wlan0/device";
 const WPA_SOCKETS: [&str; 6] = [
     "/data/vendor/wifi/wpa/sockets/wlan0",
@@ -1397,7 +1398,66 @@ fn command_exists(command: &str) -> bool {
 }
 
 fn run_command(command: &str, args: &[&str]) -> io::Result<Output> {
-    Command::new(command).args(args).output()
+    let mut child = Command::new(command)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let mut stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| io::Error::other("failed to capture command stdout"))?;
+    let mut stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| io::Error::other("failed to capture command stderr"))?;
+    let stdout_reader = thread::spawn(move || {
+        let mut output = Vec::new();
+        stdout.read_to_end(&mut output).map(|_| output)
+    });
+    let stderr_reader = thread::spawn(move || {
+        let mut output = Vec::new();
+        stderr.read_to_end(&mut output).map(|_| output)
+    });
+    let started = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let stdout = stdout_reader
+                    .join()
+                    .map_err(|_| io::Error::other("stdout reader thread panicked"))??;
+                let stderr = stderr_reader
+                    .join()
+                    .map_err(|_| io::Error::other("stderr reader thread panicked"))??;
+                return Ok(Output {
+                    status,
+                    stdout,
+                    stderr,
+                });
+            }
+            Ok(None) if started.elapsed() < COMMAND_TIMEOUT => {
+                thread::sleep(Duration::from_millis(20));
+            }
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stdout_reader.join();
+                let _ = stderr_reader.join();
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!("command {command} exceeded {COMMAND_TIMEOUT:?}"),
+                ));
+            }
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stdout_reader.join();
+                let _ = stderr_reader.join();
+                return Err(error);
+            }
+        }
+    }
 }
 
 fn command_output(command: &str, args: &[&str]) -> String {
@@ -1714,7 +1774,7 @@ fn find_wcss_addr() -> String {
                     }
                 }
             }
-            if path.is_dir() {
+            if entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false) {
                 pending.push((path, depth + 1));
             }
         }
@@ -1842,9 +1902,19 @@ fn base64_decode(input: &str) -> Result<Vec<u8>, ()> {
 mod tests {
     use super::*;
     use std::fs;
+    use std::time::Instant;
 
     struct TestTree {
         root: PathBuf,
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn external_commands_are_terminated_when_they_exceed_the_timeout() {
+        let started = Instant::now();
+        let error = run_command("sleep", &["10"]).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert!(started.elapsed() < COMMAND_TIMEOUT + Duration::from_secs(1));
     }
 
     impl TestTree {
