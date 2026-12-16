@@ -115,20 +115,32 @@ In either shell, confirm that the linker path exists, then run:
 ```sh
 test -x "$CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER"
 
-# Run the host-side unit tests, then build the Android executable.
+# Run the host-side unit tests, then cross-compile the Android executable.
 cargo test --manifest-path rust/Cargo.toml
 cargo build --manifest-path rust/Cargo.toml --release --target aarch64-linux-android
 
-# The module uses this binary when it is executable; otherwise it falls back to awk.
-install -m 755 rust/target/aarch64-linux-android/release/wct-backend ./wct-backend
+# Assemble only runtime module files in a clean staging directory. The Android
+# executable is copied from the build output; no Rust source or Cargo files ship.
+rm -rf dist/module
+mkdir -p dist/module
+cp module.prop customize.sh service.sh backend.sh update.json banner.png chip_map.tsv device_aliases.txt dist/module/
+cp -R webroot patches dist/module/
+cp rust/target/aarch64-linux-android/release/wct-backend dist/module/wct-backend
+chmod 755 dist/module/wct-backend
 
-# Remove any previous ZIP so deleted files cannot linger in the archive.
+# Create a fresh ZIP from the staging directory.
 rm -f WiFi-Config-Tuner.zip
-zip -r WiFi-Config-Tuner.zip . -x ".git/*" ".gitignore" "README.md" "LICENSE" "screenshots/*" "changelog.md" "rust/target/*"
-
-# Confirm the Rust executable was packaged.
-unzip -l WiFi-Config-Tuner.zip | grep 'wct-backend'
+cd dist/module
+zip -r ../../WiFi-Config-Tuner.zip *
+cd ../..
 ```
+
+These packaging commands run on the build host. `cp` copies the cross-compiled
+Android executable into a temporary module staging directory; it does not
+install software on the host. The ZIP contains the module runtime files and
+`wct-backend`, not the Rust sources or `rust/target` build tree. Verify the
+result with `unzip -l WiFi-Config-Tuner.zip` before transferring it to the
+device.
 
 In Fish, the linker assignment deliberately uses `$ANDROID_API_LEVEL` directly;
 do not use Bash's `${ANDROID_API_LEVEL}` syntax or pass `-clang` as an option to

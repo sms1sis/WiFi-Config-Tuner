@@ -5,3 +5,4 @@ common/config.ini
 *.zip
 /rust/target/
 /wct-backend
+/dist/
