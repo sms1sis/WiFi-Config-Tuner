@@ -1,0 +1,12 @@
+[package]
+name = "wifi-config-tuner"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "wct-backend"
+path = "src/main.rs"
+
+[lib]
+name = "wifi_config_tuner"
+path = "src/lib.rs"

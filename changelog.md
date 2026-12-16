@@ -1,3 +1,21 @@
+## v7.2.2 — Rust Backend Migration
+
+### Rust Backend
+- **Migrated module backend actions to Rust.** Profile application, config edits and restores, snapshots, driver detection/reload, Wi-Fi stats, custom profiles, and diagnostics now run through the `wct-backend` executable.
+- `backend.sh` remains a compatibility dispatcher for the WebUI, with no Bash/awk backend fallback. The Rust executable is required in the module ZIP root.
+- Installer and boot scripts remain small shell integration points for root-manager hooks; WebView presentation remains HTML/CSS/JavaScript.
+
+### Packaging and WebUI
+- Include `update.json` and `banner.png` with their references in `module.prop` when building a minimal module ZIP.
+- Arrange the Performance, Balanced, Stock, and Custom profile buttons in a responsive two-column layout to keep icons and labels inside their borders.
+- Move the version badge to the left side of the Dashboard header and show “By sms1sis” on the right. Batch Driver and Debug output into one DOM update to reduce layout recalculation while logging.
+- Bound diagnostic/system-command waits to two seconds and skip sysfs symlink directories during WCSS detection, so slow or unavailable Android tools cannot leave Driver or Debug queries waiting indefinitely.
+
+### Notes
+- Android cross-compilation and on-device validation are required before installing; host Rust tests do not verify device-specific Android commands or root-manager behavior.
+
+---
+
 ## v7.2.1 — Emoji Markers for Module Card Profile Tag
 
 ### WebUI / Module Card

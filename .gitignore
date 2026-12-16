@@ -3,3 +3,6 @@ common/config.ini
 
 # System build artifacts (if any)
 *.zip
+/rust/target/
+/wct-backend
+/dist/

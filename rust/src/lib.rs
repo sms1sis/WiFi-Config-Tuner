@@ -1,0 +1,2135 @@
+use std::collections::{HashMap, HashSet};
+use std::fs::{self, OpenOptions};
+use std::io::{self, Read, Write};
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+static TEMP_FILE_SEQUENCE: AtomicUsize = AtomicUsize::new(0);
+const SNAPSHOT_LIMIT: usize = 20;
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(2);
+const WLAN_DEVICE: &str = "/sys/class/net/wlan0/device";
+const WPA_SOCKETS: [&str; 6] = [
+    "/data/vendor/wifi/wpa/sockets/wlan0",
+    "/data/vendor/wifi/wpa/wlan0",
+    "/data/vendor/wifi/wpa_supplicant/sockets/wlan0",
+    "/data/vendor/wifi/wpa_supplicant/wlan0",
+    "/data/misc/wifi/sockets/wlan0",
+    "/var/run/wpa_supplicant/wlan0",
+];
+
+#[derive(Clone, Debug)]
+pub struct App {
+    module_dir: PathBuf,
+    state_dir: PathBuf,
+}
+
+impl App {
+    pub fn from_environment() -> io::Result<Self> {
+        let module_dir = match std::env::var_os("WCT_MODDIR") {
+            Some(path) => PathBuf::from(path),
+            None => std::env::current_exe()?
+                .parent()
+                .unwrap_or_else(|| Path::new("."))
+                .to_path_buf(),
+        };
+        let state_dir = std::env::var_os("WCT_STATE_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/data/adb/wcs"));
+        Ok(Self {
+            module_dir,
+            state_dir,
+        })
+    }
+
+    pub fn new(module_dir: impl Into<PathBuf>, state_dir: impl Into<PathBuf>) -> Self {
+        Self {
+            module_dir: module_dir.into(),
+            state_dir: state_dir.into(),
+        }
+    }
+
+    pub fn run_action(&self, action: &str, arg: Option<&str>) -> String {
+        match self.dispatch(action, arg.unwrap_or("")) {
+            Ok(response) => response,
+            Err(error) => json_error(&error.to_string()),
+        }
+    }
+
+    fn dispatch(&self, action: &str, arg: &str) -> io::Result<String> {
+        match action {
+            "prepare_install" => self.prepare_install(),
+            "boot_restore" => self.boot_restore(),
+            "get_driver_type" => self.get_driver_type(),
+            "sync_description" => {
+                self.sync_description()?;
+                Ok(json_status("success", "Description synced."))
+            }
+            "apply_mode" => self.apply_mode(arg),
+            "get_patch_info" => self.get_patch_info(),
+            "stats" => Ok(self.stats()),
+            "soft_reset" => self.soft_reset(),
+            "get_driver_info" => self.get_driver_info(),
+            "get_version" => self.get_version(),
+            "read_config" => self.read_config(),
+            "write_config" => self.write_config(arg),
+            "restore_backup" => self.restore_backup(),
+            "snapshot_create" => self.snapshot_create(arg),
+            "snapshot_list" => self.snapshot_list(),
+            "snapshot_restore" => self.snapshot_restore(arg),
+            "snapshot_delete" => self.snapshot_delete(arg),
+            "apply_custom" => self.apply_custom(arg),
+            "get_custom_patch" => self.get_custom_patch(),
+            "reapply_custom" => self.reapply_custom(),
+            "get_mode" => self.get_mode(),
+            "get_debug_info_json" => self.get_debug_info_json(),
+            _ => Ok(json_error(&format!("Unknown action: {action}"))),
+        }
+    }
+
+    fn mode_file(&self) -> PathBuf {
+        self.state_dir.join("mode_status.txt")
+    }
+
+    fn snapshot_dir(&self) -> PathBuf {
+        self.state_dir.join("snapshots")
+    }
+
+    fn snapshot_manifest(&self) -> PathBuf {
+        self.snapshot_dir().join("manifest.tsv")
+    }
+
+    fn custom_patch_file(&self) -> PathBuf {
+        self.state_dir.join("custom.patch")
+    }
+
+    fn saved_mode(&self) -> String {
+        read_trimmed(&self.mode_file()).unwrap_or_else(|| "stock".to_owned())
+    }
+
+    fn resolve_config(&self) -> Option<PathBuf> {
+        if let Ok(relative) = fs::read_to_string(self.module_dir.join("config_rel_path.txt")) {
+            let relative = relative.trim().trim_start_matches('/');
+            if !relative.is_empty()
+                && !Path::new(relative)
+                    .components()
+                    .any(|component| component == std::path::Component::ParentDir)
+            {
+                let overlay = self.module_dir.join("system").join(relative);
+                if overlay.is_file() {
+                    return Some(overlay);
+                }
+            }
+        }
+        [
+            "/vendor/etc/wifi/WCNSS_qcom_cfg.ini",
+            "/system/vendor/etc/wifi/WCNSS_qcom_cfg.ini",
+            "/data/vendor/wifi/WCNSS_qcom_cfg.ini",
+            "/odm/vendor/etc/wifi/WCNSS_qcom_cfg.ini",
+            "/product/vendor/etc/wifi/WCNSS_qcom_cfg.ini",
+            "/etc/wifi/WCNSS_qcom_cfg.ini",
+        ]
+        .iter()
+        .map(PathBuf::from)
+        .find(|path| path.is_file())
+    }
+
+    fn resolve_patch_dir(&self) -> Option<PathBuf> {
+        if let Ok(recorded) = fs::read_to_string(self.module_dir.join("patch_dir.txt")) {
+            let path = PathBuf::from(recorded.trim());
+            if path.is_dir() {
+                return Some(path);
+            }
+        }
+        let device = getprop("ro.product.device").to_lowercase();
+        let soc = first_nonempty([
+            getprop("ro.board.platform"),
+            getprop("ro.hardware"),
+            getprop("ro.soc.model"),
+        ])
+        .to_lowercase();
+        self.resolve_patch_details(&device, &soc)
+            .map(|(directory, _)| directory)
+    }
+
+    fn resolve_patch_details(&self, device: &str, soc: &str) -> Option<(PathBuf, String)> {
+        let patches = self.module_dir.join("patches");
+        let device = device.to_lowercase();
+        let soc = soc.to_lowercase();
+        let exact = patches.join("devices").join(&device);
+        if has_profiles(&exact) {
+            return Some((exact, format!("device:{device}")));
+        }
+        let alias = resolve_alias(&self.module_dir.join("device_aliases.txt"), &device);
+        if alias != device {
+            let aliased = patches.join("devices").join(&alias);
+            if has_profiles(&aliased) {
+                return Some((aliased, format!("device-alias:{alias}")));
+            }
+        }
+        let soc_dir = patches.join("soc").join(&soc);
+        if !soc.is_empty() && has_profiles(&soc_dir) {
+            return Some((soc_dir, format!("soc:{soc}")));
+        }
+        let generic = patches.join("generic_qcom");
+        has_profiles(&generic).then(|| (generic, "generic_qcom".to_owned()))
+    }
+
+    fn prepare_install(&self) -> io::Result<String> {
+        let device = getprop("ro.product.device").to_lowercase();
+        let model = getprop("ro.product.model");
+        let soc = first_nonempty([
+            getprop("ro.board.platform"),
+            getprop("ro.hardware"),
+            getprop("ro.soc.model"),
+        ])
+        .to_lowercase();
+        let Some((patch_dir, patch_source)) = self.resolve_patch_details(&device, &soc) else {
+            return Ok(json_error(&format!(
+                "No patch files found for this device. Device: {} SoC: {}",
+                if device.is_empty() {
+                    "unknown"
+                } else {
+                    &device
+                },
+                if soc.is_empty() { "unknown" } else { &soc }
+            )));
+        };
+        atomic_write(
+            &self.module_dir.join("patch_dir.txt"),
+            format!("{}\n", patch_dir.display()).as_bytes(),
+        )?;
+        atomic_write(
+            &self.module_dir.join("patch_source.txt"),
+            format!("{patch_source}\n").as_bytes(),
+        )?;
+
+        let config_source = self.find_stock_config();
+        if let Some(source) = config_source.as_ref() {
+            let relative = source
+                .strip_prefix("/")
+                .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid config path"))?;
+            let destination = self.module_dir.join("system").join(relative);
+            if let Some(parent) = destination.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::copy(source, &destination)?;
+            #[cfg(unix)]
+            fs::set_permissions(&destination, fs::Permissions::from_mode(0o644))?;
+            atomic_write(
+                &self.module_dir.join("config_rel_path.txt"),
+                format!("{}\n", relative.display()).as_bytes(),
+            )?;
+        }
+
+        Ok(format!(
+            "{}\t{}\t{}\t{}\t{}\t{}",
+            sanitize_manifest_field(if device.is_empty() {
+                "unknown"
+            } else {
+                &device
+            }),
+            sanitize_manifest_field(if model.is_empty() { "unknown" } else { &model }),
+            sanitize_manifest_field(if soc.is_empty() { "unknown" } else { &soc }),
+            sanitize_manifest_field(&patch_source),
+            sanitize_manifest_field(&patch_dir.to_string_lossy()),
+            config_source
+                .map(|path| sanitize_manifest_field(&path.to_string_lossy()))
+                .unwrap_or_default()
+        ))
+    }
+
+    fn find_stock_config(&self) -> Option<PathBuf> {
+        [
+            "/vendor/etc/wifi/WCNSS_qcom_cfg.ini",
+            "/system/vendor/etc/wifi/WCNSS_qcom_cfg.ini",
+            "/data/vendor/wifi/WCNSS_qcom_cfg.ini",
+            "/odm/vendor/etc/wifi/WCNSS_qcom_cfg.ini",
+            "/product/vendor/etc/wifi/WCNSS_qcom_cfg.ini",
+            "/etc/wifi/WCNSS_qcom_cfg.ini",
+        ]
+        .iter()
+        .map(PathBuf::from)
+        .find(|path| path.is_file())
+        .or_else(|| {
+            let found = command_output(
+                "find",
+                &[
+                    "/vendor",
+                    "/system",
+                    "-name",
+                    "WCNSS_qcom_cfg.ini",
+                    "-not",
+                    "-path",
+                    "*/lost+found/*",
+                    "-print",
+                    "-quit",
+                ],
+            );
+            let path = PathBuf::from(found.trim());
+            path.is_file().then_some(path)
+        })
+    }
+
+    fn patch_source(&self) -> String {
+        read_trimmed(&self.module_dir.join("patch_source.txt")).unwrap_or_else(|| "none".to_owned())
+    }
+
+    fn driver_type(&self) -> String {
+        let driver_path = Path::new(WLAN_DEVICE).join("driver");
+        let driver = symlink_basename(&driver_path);
+        match driver.as_str() {
+            "icnss" | "icnss2" | "cnss" | "cnss2" | "wlan_platform" => return "builtin".to_owned(),
+            _ => {}
+        }
+        if Path::new(WLAN_DEVICE).join("driver/module").is_symlink() {
+            return "modular".to_owned();
+        }
+
+        if !driver.is_empty() && Path::new("/proc/config.gz").is_file() {
+            let key = match driver.as_str() {
+                "wlan" | "qca_cld3_wlan" | "qca_cld_wlan" => Some("CONFIG_WLAN"),
+                name if name.starts_with("ath10k") => Some("CONFIG_ATH10K"),
+                name if name.starts_with("ath11k") => Some("CONFIG_ATH11K"),
+                "brcmfmac" => Some("CONFIG_BRCMFMAC"),
+                "bcmdhd" => Some("CONFIG_BCMDHD"),
+                "iwlwifi" => Some("CONFIG_IWLWIFI"),
+                _ => None,
+            };
+            if let Some(key) = key {
+                let config = command_output("zcat", &["/proc/config.gz"]);
+                if config.lines().any(|line| line == format!("{key}=y")) {
+                    return "builtin".to_owned();
+                }
+                if config.lines().any(|line| line == format!("{key}=m")) {
+                    return "modular".to_owned();
+                }
+            }
+        }
+
+        if !driver.is_empty() && driver != "." {
+            let module = Path::new("/sys/module").join(&driver);
+            if module.is_dir() {
+                return if module.join("sections").is_dir() {
+                    "modular"
+                } else {
+                    "builtin"
+                }
+                .to_owned();
+            }
+        }
+
+        if !driver.is_empty() && proc_module_loaded(&driver) {
+            return "modular".to_owned();
+        }
+        for module in [
+            "qca_cld3_wlan",
+            "qca_cld_wlan",
+            "qca6390",
+            "wl",
+            "bcmdhd",
+            "ath10k_pci",
+            "ath11k",
+            "brcmfmac",
+            "mt7921e",
+            "iwlwifi",
+        ] {
+            if proc_module_loaded(module) {
+                return "modular".to_owned();
+            }
+        }
+
+        let subsystem = symlink_basename(&Path::new(WLAN_DEVICE).join("subsystem"));
+        match subsystem.as_str() {
+            "platform" | "soc" => return "builtin".to_owned(),
+            "pci" | "usb" | "sdio" | "mmc" => return "modular".to_owned(),
+            _ => {}
+        }
+        if command_exists("lsmod") {
+            let output = command_output("lsmod", &[]);
+            if output.lines().skip(1).all(|line| line.trim().is_empty()) {
+                return "builtin".to_owned();
+            }
+        }
+        "unknown".to_owned()
+    }
+
+    fn get_driver_type(&self) -> io::Result<String> {
+        Ok(format!(
+            "{{\"status\":\"success\",\"driver_type\":{},\"driver_name\":{},\"patch_source\":{}}}",
+            json_string(&self.driver_type()),
+            json_string(&driver_name()),
+            json_string(&self.patch_source())
+        ))
+    }
+
+    fn get_patch_info(&self) -> io::Result<String> {
+        let patch_dir = self.resolve_patch_dir();
+        let count = |profile: &str| -> usize {
+            patch_dir
+                .as_ref()
+                .and_then(|dir| fs::read_to_string(dir.join(profile)).ok())
+                .map(|content| {
+                    content
+                        .lines()
+                        .filter(|line| {
+                            !line.trim_start().starts_with('#')
+                                && !line.trim().is_empty()
+                                && line.contains('=')
+                        })
+                        .count()
+                })
+                .unwrap_or(0)
+        };
+        let device = getprop("ro.product.device");
+        let soc = first_nonempty([getprop("ro.board.platform"), getprop("ro.hardware")]);
+        Ok(format!(
+            "{{\"status\":\"success\",\"device\":{},\"soc\":{},\"patch_source\":{},\"perf_params\":{},\"balanced_params\":{}}}",
+            json_string(if device.is_empty() { "unknown" } else { &device }),
+            json_string(if soc.is_empty() { "unknown" } else { &soc }),
+            json_string(&self.patch_source()),
+            count("perf.patch"),
+            count("balanced.patch")
+        ))
+    }
+
+    fn stats(&self) -> String {
+        let mut rssi = "--".to_owned();
+        let mut speed = "--".to_owned();
+        let mut freq = "--".to_owned();
+        let mut ssid = "--".to_owned();
+
+        let wifi = command_output("cmd", &["wifi", "status"]);
+        if let Some(line) = wifi.lines().find(|line| line.starts_with("WifiInfo:")) {
+            parse_wifi_info(line, &mut rssi, &mut speed, &mut freq, &mut ssid);
+        }
+        if rssi == "--" {
+            let dump = command_output("dumpsys", &["wifi"]);
+            if let Some(line) = dump
+                .lines()
+                .find(|line| line.contains("mWifiInfo") || line.contains("mConnectionInfo"))
+            {
+                parse_wifi_info(line, &mut rssi, &mut speed, &mut freq, &mut ssid);
+            }
+        }
+        if rssi == "--" {
+            if let Some(socket) = WPA_SOCKETS.iter().find(|path| Path::new(path).exists()) {
+                let directory = Path::new(socket).parent().unwrap_or(Path::new("/"));
+                let poll = command_output(
+                    "wpa_cli",
+                    &[
+                        "-i",
+                        "wlan0",
+                        "-p",
+                        &directory.to_string_lossy(),
+                        "signal_poll",
+                    ],
+                );
+                rssi = key_value(&poll, "RSSI")
+                    .map(|value| format!("{value} dBm"))
+                    .unwrap_or(rssi);
+                freq = key_value(&poll, "FREQUENCY")
+                    .map(|value| format!("{value} MHz"))
+                    .unwrap_or(freq);
+                speed = key_value(&poll, "LINKSPEED")
+                    .map(|value| format!("{value} Mbps"))
+                    .unwrap_or(speed);
+                let status = command_output(
+                    "wpa_cli",
+                    &["-i", "wlan0", "-p", &directory.to_string_lossy(), "status"],
+                );
+                ssid = key_value(&status, "ssid").unwrap_or(ssid);
+            }
+        }
+        format!(
+            "{{\"rssi\":{},\"speed\":{},\"freq\":{},\"ssid\":{}}}",
+            json_string(&rssi),
+            json_string(&speed),
+            json_string(&freq),
+            json_string(&ssid)
+        )
+    }
+
+    fn soft_reset(&self) -> io::Result<String> {
+        let dtype = self.driver_type();
+        let name = driver_name();
+        if dtype == "builtin" {
+            return Ok(format!(
+                "{{\"status\":\"builtin\",\"driver_type\":\"builtin\",\"driver_name\":{},\"message\":{}}}",
+                json_string(&name),
+                json_string(&format!("Built-in driver ({name}) cannot be reloaded at runtime. Config written — reboot required."))
+            ));
+        }
+        if dtype == "unknown" {
+            return Ok(json_status(
+                "warning",
+                "Driver type undetermined. Skipping reload to avoid instability.",
+            ));
+        }
+
+        let device_path = Path::new(WLAN_DEVICE);
+        if !device_path.is_symlink() {
+            return Ok(json_error("wlan0 device path not found."));
+        }
+        let device = symlink_basename(device_path);
+        let driver = symlink_basename(&device_path.join("driver"));
+        let bus = symlink_basename(&device_path.join("subsystem"));
+        if device.is_empty() || driver.is_empty() || bus.is_empty() {
+            return Ok(json_error(
+                "Could not resolve device/driver/bus paths for reload.",
+            ));
+        }
+        let bind_dir = PathBuf::from(format!("/sys/bus/{bus}/drivers/{driver}"));
+        if !bind_dir.is_dir() {
+            return Ok(json_error(&format!(
+                "Bind path not found: {}",
+                bind_dir.display()
+            )));
+        }
+
+        let _ = run_command("svc", &["wifi", "disable"]);
+        thread::sleep(Duration::from_secs(1));
+        fs::write(bind_dir.join("unbind"), &device)?;
+        thread::sleep(Duration::from_secs(1));
+        fs::write(bind_dir.join("bind"), &device)?;
+        thread::sleep(Duration::from_secs(1));
+        let _ = run_command("svc", &["wifi", "enable"]);
+        Ok(format!(
+            "{{\"status\":\"success\",\"driver_type\":\"modular\",\"driver_name\":{},\"message\":{}}}",
+            json_string(&driver),
+            json_string(&format!("Driver {driver} reloaded on {bus} bus. Wi-Fi re-enabled."))
+        ))
+    }
+
+    fn get_driver_info(&self) -> io::Result<String> {
+        let driver = driver_name();
+        let dtype = self.driver_type();
+        let device = Path::new(WLAN_DEVICE);
+        let subsystem = symlink_basename(&device.join("subsystem"));
+        let config = command_output("zcat", &["/proc/config.gz"]);
+        let kconf_wlan = config
+            .lines()
+            .find(|line| line.starts_with("CONFIG_WLAN="))
+            .unwrap_or("not_found");
+        let config_key = format!("CONFIG_{}=", driver.to_uppercase());
+        let kconf_driver = config
+            .lines()
+            .find(|line| line.starts_with(&config_key))
+            .unwrap_or(if Path::new("/proc/config.gz").exists() {
+                "not_found"
+            } else {
+                "unavailable"
+            });
+        let module = Path::new("/sys/module").join(&driver);
+        let sections = if !module.exists() {
+            "no_module_dir"
+        } else if module.join("sections").is_dir() {
+            "present"
+        } else {
+            "absent"
+        };
+        let proc_modules_entry = if proc_module_loaded(&driver) {
+            "found"
+        } else {
+            "not_found"
+        };
+        let module_symlink = if device.join("driver/module").is_symlink() {
+            "present"
+        } else {
+            "absent"
+        };
+        let lsmod_empty = fs::read_to_string("/proc/modules")
+            .map(|content| {
+                if content.trim().is_empty() {
+                    "yes"
+                } else {
+                    "no"
+                }
+            })
+            .unwrap_or("unknown");
+
+        let chip_pci = find_pci_id();
+        let chip_sdio = find_sdio_modalias();
+        let chip_dt = find_dt_compatible(device);
+        let soc_id = read_trimmed(Path::new("/sys/devices/soc0/soc_id"))
+            .unwrap_or_else(|| "unknown".to_owned());
+        let soc_machine = read_trimmed(Path::new("/sys/devices/soc0/machine"))
+            .unwrap_or_else(|| "unknown".to_owned());
+        let soc_family = read_trimmed(Path::new("/sys/devices/soc0/family"))
+            .unwrap_or_else(|| "unknown".to_owned());
+        let chip_name = identify_chip(
+            &chip_pci,
+            &chip_dt,
+            &soc_id,
+            &soc_machine,
+            &self.module_dir.join("chip_map.tsv"),
+            &subsystem,
+            &driver,
+        );
+        let fw_version = find_firmware_version();
+        let hw_uevent =
+            read_trimmed(&device.join("uevent")).unwrap_or_else(|| "unknown".to_owned());
+        let bdf_file = find_bdf();
+        let wcss_addr = find_wcss_addr();
+
+        let fields = [
+            ("status", "success".to_owned()),
+            ("driver_name", driver),
+            ("driver_type", dtype),
+            ("kconf_wlan", kconf_wlan.to_owned()),
+            ("kconf_driver", kconf_driver.to_owned()),
+            ("sys_module_sections", sections.to_owned()),
+            ("proc_modules_entry", proc_modules_entry.to_owned()),
+            ("module_symlink", module_symlink.to_owned()),
+            (
+                "subsystem",
+                if subsystem.is_empty() {
+                    "unknown".to_owned()
+                } else {
+                    subsystem
+                },
+            ),
+            ("lsmod_empty", lsmod_empty.to_owned()),
+            ("chip_name", chip_name),
+            ("chip_pci_id", chip_pci),
+            ("chip_sdio_id", chip_sdio),
+            ("chip_dt_compat", chip_dt),
+            ("fw_version", fw_version),
+            ("hw_uevent", hw_uevent),
+            ("soc_id", soc_id),
+            ("soc_machine", soc_machine),
+            ("soc_family", soc_family),
+            ("bdf_file", bdf_file),
+            ("wcss_addr", wcss_addr),
+        ];
+        Ok(json_object(&fields))
+    }
+
+    fn get_version(&self) -> io::Result<String> {
+        let version = fs::read_to_string(self.module_dir.join("module.prop"))
+            .ok()
+            .and_then(|content| {
+                content
+                    .lines()
+                    .find_map(|line| line.strip_prefix("version=").map(str::to_owned))
+            })
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| "unknown".to_owned());
+        Ok(format!(
+            "{{\"status\":\"success\",\"version\":{}}}",
+            json_string(&version)
+        ))
+    }
+
+    fn read_config(&self) -> io::Result<String> {
+        let Some(config) = self.resolve_config() else {
+            return Ok(json_error("Config file not found."));
+        };
+        let content = fs::read(&config)?;
+        let lines = content.iter().filter(|byte| **byte == b'\n').count();
+        Ok(format!(
+            "{{\"status\":\"success\",\"path\":{},\"lines\":{},\"content\":{}}}",
+            json_string(&config.to_string_lossy()),
+            lines,
+            json_string(&base64_encode(&content))
+        ))
+    }
+
+    fn write_config(&self, encoded: &str) -> io::Result<String> {
+        if encoded.is_empty() {
+            return Ok(json_error("No content provided."));
+        }
+        let Some(config) = self.resolve_config() else {
+            return Ok(json_error("Config file not found."));
+        };
+        let content = match base64_decode(encoded) {
+            Ok(content) if !content.is_empty() => content,
+            _ => return Ok(json_error("Failed to decode or write config.")),
+        };
+        backup_once(&config)?;
+        atomic_write(&config, &content)?;
+        sync_filesystems();
+        Ok(format!(
+            "{{\"status\":\"success\",\"message\":\"Config written.\",\"lines\":{}}}",
+            content.iter().filter(|byte| **byte == b'\n').count()
+        ))
+    }
+
+    fn restore_backup(&self) -> io::Result<String> {
+        let Some(config) = self.resolve_config() else {
+            return Ok(json_error("Config file not found."));
+        };
+        let backup = append_suffix(&config, ".bak");
+        if !backup.is_file() {
+            return Ok(json_error(
+                "No backup found. Apply a profile first to create one.",
+            ));
+        }
+        fs::copy(backup, config)?;
+        sync_filesystems();
+        Ok(json_status("success", "Stock backup restored."))
+    }
+
+    fn apply_mode(&self, mode: &str) -> io::Result<String> {
+        if !["perf", "balanced", "stock"].contains(&mode) {
+            return Ok(json_error(&format!("Unknown mode: {mode}")));
+        }
+        let dtype = self.driver_type();
+        let dname = driver_name();
+        let Some(config) = self.resolve_config() else {
+            return Ok(json_error(
+                "Wi-Fi config file not found. Module may not be installed correctly.",
+            ));
+        };
+        backup_once(&config)?;
+        let previous = self.saved_mode();
+        if previous != mode {
+            let label = format!("auto: before {mode}");
+            let _ = self.create_snapshot(&label, &previous, &config);
+        }
+
+        if mode == "stock" {
+            let backup = append_suffix(&config, ".bak");
+            if !backup.is_file() {
+                return Ok(json_error("Backup not found. Cannot restore stock config."));
+            }
+            fs::copy(backup, &config)?;
+            sync_filesystems();
+            atomic_write(&self.mode_file(), b"stock\n")?;
+            self.sync_description()?;
+            return Ok(format!(
+                "{{\"status\":\"success\",\"message\":\"Stock config restored.\",\"driver_type\":{},\"driver_name\":{},\"params_applied\":0}}",
+                json_string(&dtype),
+                json_string(&dname)
+            ));
+        }
+
+        let Some(patch_dir) = self.resolve_patch_dir() else {
+            return Ok(json_error(
+                "No patch directory found for this device. Check installed patch profiles.",
+            ));
+        };
+        let patch_file = patch_dir.join(format!("{mode}.patch"));
+        if !patch_file.is_file() {
+            return Ok(json_error(&format!(
+                "Patch file missing: {}",
+                patch_file.display()
+            )));
+        }
+        let count = apply_patch(&config, &patch_file)?;
+        sync_filesystems();
+        atomic_write(&self.mode_file(), format!("{mode}\n").as_bytes())?;
+        self.sync_description()?;
+        Ok(format!(
+            "{{\"status\":\"success\",\"message\":{},\"driver_type\":{},\"driver_name\":{},\"patch_source\":{},\"params_applied\":{count}}}",
+            json_string(&format!("Mode {mode} applied ({count} params).")),
+            json_string(&dtype),
+            json_string(&dname),
+            json_string(&self.patch_source())
+        ))
+    }
+
+    fn snapshot_create(&self, label: &str) -> io::Result<String> {
+        let Some(config) = self.resolve_config() else {
+            return Ok(json_error("Config file not found."));
+        };
+        match self.create_snapshot(label, &self.saved_mode(), &config) {
+            Ok(id) => Ok(format!(
+                "{{\"status\":\"success\",\"id\":{},\"message\":\"Snapshot saved.\"}}",
+                json_string(&id)
+            )),
+            Err(error) => Ok(json_error(&format!("Failed to create snapshot: {error}"))),
+        }
+    }
+
+    fn create_snapshot(&self, label: &str, mode: &str, config: &Path) -> io::Result<String> {
+        if !config.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "config file does not exist",
+            ));
+        }
+        fs::create_dir_all(self.snapshot_dir())?;
+        let epoch = now_epoch();
+        let id = format!(
+            "{}_{}_{}",
+            epoch,
+            std::process::id(),
+            TEMP_FILE_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        );
+        fs::copy(config, self.snapshot_dir().join(format!("{id}.ini")))?;
+        let size = fs::metadata(self.snapshot_dir().join(format!("{id}.ini")))?.len();
+        let clean_label =
+            sanitize_manifest_field(if label.is_empty() { "Snapshot" } else { label });
+        let clean_mode = sanitize_manifest_field(if mode.is_empty() { "stock" } else { mode });
+        let manifest = self.snapshot_manifest();
+        let mut file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&manifest)?;
+        writeln!(file, "{id}\t{epoch}\t{clean_label}\t{clean_mode}\t{size}")?;
+        self.prune_snapshots()?;
+        Ok(id)
+    }
+
+    fn snapshot_records(&self) -> io::Result<Vec<SnapshotRecord>> {
+        let manifest = self.snapshot_manifest();
+        let content = match fs::read_to_string(manifest) {
+            Ok(content) => content,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(error),
+        };
+        Ok(content
+            .lines()
+            .filter_map(|line| {
+                let mut fields = line.splitn(5, '\t');
+                let id = fields.next()?.to_owned();
+                if !valid_snapshot_id(&id) {
+                    return None;
+                }
+                Some(SnapshotRecord {
+                    id,
+                    epoch: fields.next()?.parse().ok()?,
+                    label: fields.next()?.to_owned(),
+                    mode: fields.next()?.to_owned(),
+                    size: fields.next()?.parse().ok()?,
+                })
+            })
+            .collect())
+    }
+
+    fn prune_snapshots(&self) -> io::Result<()> {
+        let records = self.snapshot_records()?;
+        if records.len() <= SNAPSHOT_LIMIT {
+            return Ok(());
+        }
+        let remove_count = records.len() - SNAPSHOT_LIMIT;
+        for record in &records[..remove_count] {
+            let _ = fs::remove_file(self.snapshot_dir().join(format!("{}.ini", record.id)));
+        }
+        let kept = &records[remove_count..];
+        let manifest = kept
+            .iter()
+            .map(|record| {
+                format!(
+                    "{}\t{}\t{}\t{}\t{}",
+                    record.id, record.epoch, record.label, record.mode, record.size
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let manifest = if manifest.is_empty() {
+            Vec::new()
+        } else {
+            format!("{manifest}\n").into_bytes()
+        };
+        atomic_write(&self.snapshot_manifest(), &manifest)
+    }
+
+    fn snapshot_list(&self) -> io::Result<String> {
+        fs::create_dir_all(self.snapshot_dir())?;
+        let mut records = self.snapshot_records()?;
+        records.reverse();
+        let snapshots = records
+            .iter()
+            .map(|record| {
+                format!(
+                    "{{\"id\":{},\"epoch\":{},\"label\":{},\"mode\":{},\"size\":{}}}",
+                    json_string(&record.id),
+                    record.epoch,
+                    json_string(&record.label),
+                    json_string(&record.mode),
+                    record.size
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        Ok(format!(
+            "{{\"status\":\"success\",\"snapshots\":[{snapshots}]}}"
+        ))
+    }
+
+    fn snapshot_restore(&self, id: &str) -> io::Result<String> {
+        if id.is_empty() {
+            return Ok(json_error("No snapshot id provided."));
+        }
+        if !valid_snapshot_id(id) {
+            return Ok(json_error("Invalid snapshot id."));
+        }
+        let source = self.snapshot_dir().join(format!("{id}.ini"));
+        if !source.is_file() {
+            return Ok(json_error("Snapshot not found (it may have been pruned)."));
+        }
+        let Some(config) = self.resolve_config() else {
+            return Ok(json_error("Config file not found."));
+        };
+        self.create_snapshot("auto: before restore", &self.saved_mode(), &config)?;
+        fs::copy(source, &config)?;
+        sync_filesystems();
+        Ok(format!(
+            "{{\"status\":\"success\",\"message\":\"Snapshot restored.\",\"driver_type\":{}}}",
+            json_string(&self.driver_type())
+        ))
+    }
+
+    fn snapshot_delete(&self, id: &str) -> io::Result<String> {
+        if id.is_empty() {
+            return Ok(json_error("No snapshot id provided."));
+        }
+        if !valid_snapshot_id(id) {
+            return Ok(json_error("Invalid snapshot id."));
+        }
+        let records = self.snapshot_records()?;
+        let kept: Vec<_> = records
+            .into_iter()
+            .filter(|record| record.id != id)
+            .collect();
+        let manifest = kept
+            .iter()
+            .map(|record| {
+                format!(
+                    "{}\t{}\t{}\t{}\t{}",
+                    record.id, record.epoch, record.label, record.mode, record.size
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let manifest = if manifest.is_empty() {
+            Vec::new()
+        } else {
+            format!("{manifest}\n").into_bytes()
+        };
+        atomic_write(&self.snapshot_manifest(), &manifest)?;
+        match fs::remove_file(self.snapshot_dir().join(format!("{id}.ini"))) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        Ok(json_status("success", "Snapshot deleted."))
+    }
+
+    fn apply_custom(&self, encoded: &str) -> io::Result<String> {
+        if encoded.is_empty() {
+            return Ok(json_error("No parameters selected."));
+        }
+        let patch = match base64_decode(encoded) {
+            Ok(content) if !content.is_empty() => content,
+            _ => return Ok(json_error("Failed to decode custom profile.")),
+        };
+        let Some(config) = self.resolve_config() else {
+            return Ok(json_error(
+                "Wi-Fi config file not found. Module may not be installed correctly.",
+            ));
+        };
+        backup_once(&config)?;
+        self.create_snapshot("auto: before custom", &self.saved_mode(), &config)?;
+        atomic_write(&self.custom_patch_file(), &patch)?;
+        let count = apply_patch_content(&config, &patch)?;
+        sync_filesystems();
+        atomic_write(&self.mode_file(), b"custom\n")?;
+        self.sync_description()?;
+        Ok(format!(
+            "{{\"status\":\"success\",\"message\":{},\"driver_type\":{},\"driver_name\":{},\"params_applied\":{count}}}",
+            json_string(&format!("Custom profile applied ({count} params).")),
+            json_string(&self.driver_type()),
+            json_string(&driver_name())
+        ))
+    }
+
+    fn get_custom_patch(&self) -> io::Result<String> {
+        let content = fs::read(self.custom_patch_file()).unwrap_or_default();
+        Ok(format!(
+            "{{\"status\":\"success\",\"content\":{}}}",
+            json_string(&base64_encode(&content))
+        ))
+    }
+
+    fn reapply_custom(&self) -> io::Result<String> {
+        let Some(config) = self.resolve_config() else {
+            return Ok(json_error("Nothing to reapply."));
+        };
+        let patch = match fs::read(self.custom_patch_file()) {
+            Ok(patch) if !patch.is_empty() => patch,
+            _ => return Ok(json_error("Nothing to reapply.")),
+        };
+        apply_patch_content(&config, &patch)?;
+        sync_filesystems();
+        self.sync_description()?;
+        Ok(json_status("success", "Custom profile re-applied."))
+    }
+
+    fn get_mode(&self) -> io::Result<String> {
+        let mode = self.saved_mode();
+        let mode = if ["perf", "balanced", "stock", "custom"].contains(&mode.as_str()) {
+            mode
+        } else {
+            "stock".to_owned()
+        };
+        Ok(format!("{{\"mode\":{}}}", json_string(&mode)))
+    }
+
+    fn boot_restore(&self) -> io::Result<String> {
+        match self.saved_mode().as_str() {
+            "perf" | "balanced" => self.apply_mode(&self.saved_mode()),
+            "custom" => self.reapply_custom(),
+            _ => {
+                self.sync_description()?;
+                Ok(json_status("success", "Boot profile synced."))
+            }
+        }
+    }
+
+    fn sync_description(&self) -> io::Result<()> {
+        let property_file = self.module_dir.join("module.prop");
+        if !property_file.is_file() {
+            return Ok(());
+        }
+        let contents = fs::read_to_string(&property_file)?;
+        let old_description = contents
+            .lines()
+            .find_map(|line| line.strip_prefix("description="))
+            .unwrap_or("Qualcomm Wi-Fi tuning module with WebUI. Patch-based, driver-aware.");
+        let base = old_description
+            .rsplit_once(" [")
+            .filter(|(_, suffix)| suffix.ends_with(']'))
+            .map(|(prefix, _)| prefix)
+            .unwrap_or(old_description);
+        let (emoji, name) = match self.saved_mode().as_str() {
+            "perf" => ("⚡", "Performance"),
+            "balanced" => ("⚖️", "Balanced"),
+            "custom" => ("🛠️", "Custom"),
+            _ => ("📦", "Stock"),
+        };
+        let description = format!("description={base} [{emoji} {name}]");
+        let mut replaced = false;
+        let output = contents
+            .lines()
+            .map(|line| {
+                if line.starts_with("description=") {
+                    replaced = true;
+                    description.as_str()
+                } else {
+                    line
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut output = if replaced {
+            output
+        } else if output.is_empty() {
+            description
+        } else {
+            format!("{output}\n{description}")
+        };
+        if contents.ends_with('\n') {
+            output.push('\n');
+        }
+        atomic_write(&property_file, output.as_bytes())
+    }
+
+    fn get_debug_info_json(&self) -> io::Result<String> {
+        let mut lines = Vec::new();
+        let device = Path::new(WLAN_DEVICE);
+        lines.push("=== Chip identification ===".to_owned());
+        lines.push(format!("pci vendor:device : {}", find_pci_id()));
+        lines.push(format!("sdio modalias     : {}", find_sdio_modalias()));
+        lines.push(format!(
+            "dt compatible     : {}",
+            find_dt_compatible(device)
+        ));
+        if let Some(uevent) = read_trimmed(&device.join("uevent")) {
+            lines.push("uevent:".to_owned());
+            lines.extend(uevent.lines().take(8).map(|line| format!("  {line}")));
+        }
+        lines.push("=== Runtime ===".to_owned());
+        lines.push(format!("module_dir : {}", self.module_dir.display()));
+        lines.push(format!(
+            "driver     : {} ({})",
+            driver_name(),
+            self.driver_type()
+        ));
+        lines.push(format!("patch      : {}", self.patch_source()));
+        lines.push(String::new());
+        lines.push("=== SoC identity ===".to_owned());
+        for (label, path) in [
+            ("soc_id", "/sys/devices/soc0/soc_id"),
+            ("machine", "/sys/devices/soc0/machine"),
+            ("family", "/sys/devices/soc0/family"),
+        ] {
+            lines.push(format!(
+                "{label:10}: {}",
+                read_trimmed(Path::new(path)).unwrap_or_else(|| "unknown".to_owned())
+            ));
+        }
+        lines.push(String::new());
+        lines.push("=== Driver sysfs ===".to_owned());
+        lines.push(format!(
+            "driver symlink : {}",
+            fs::read_link(Path::new(WLAN_DEVICE).join("driver"))
+                .map(|path| path.display().to_string())
+                .unwrap_or_else(|_| "not found".to_owned())
+        ));
+        lines.push(format!(
+            "module symlink : {}",
+            fs::read_link(Path::new(WLAN_DEVICE).join("driver/module"))
+                .map(|path| path.display().to_string())
+                .unwrap_or_else(|_| "not found".to_owned())
+        ));
+        lines.push(format!(
+            "subsystem      : {}",
+            symlink_basename(&Path::new(WLAN_DEVICE).join("subsystem"))
+        ));
+        lines.push(format!("detect_result  : {}", self.driver_type()));
+        lines.push(String::new());
+        lines.push("=== BDF / firmware ===".to_owned());
+        lines.push(format!("BDF file : {}", find_bdf()));
+        lines.push(format!("WCSS addr: {}", find_wcss_addr()));
+        let mut found_firmware_dir = false;
+        for directory in [
+            "/vendor/firmware/wlan/qca_cld",
+            "/vendor/firmware/wlan",
+            "/firmware/wlan",
+        ] {
+            if let Ok(entries) = fs::read_dir(directory) {
+                let names: Vec<_> = entries
+                    .flatten()
+                    .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                    .take(10)
+                    .collect();
+                if !names.is_empty() {
+                    lines.extend(names.into_iter().map(|name| format!("{directory}/{name}")));
+                    found_firmware_dir = true;
+                    break;
+                }
+            }
+        }
+        if !found_firmware_dir {
+            lines.push("firmware directories unavailable".to_owned());
+        }
+
+        lines.push(String::new());
+        lines.push("=== wpa_supplicant sockets ===".to_owned());
+        for socket in WPA_SOCKETS {
+            lines.push(format!(
+                "{} : {socket}",
+                if Path::new(socket).exists() {
+                    "FOUND "
+                } else {
+                    "absent"
+                }
+            ));
+        }
+
+        lines.push(String::new());
+        lines.push("=== wpa_cli signal_poll ===".to_owned());
+        if let Some(socket) = WPA_SOCKETS.iter().find(|socket| Path::new(socket).exists()) {
+            let directory = Path::new(socket).parent().unwrap_or(Path::new("/"));
+            let poll = command_output(
+                "wpa_cli",
+                &[
+                    "-i",
+                    "wlan0",
+                    "-p",
+                    &directory.to_string_lossy(),
+                    "signal_poll",
+                ],
+            );
+            lines.extend(poll.lines().take(6).map(str::to_owned));
+            if poll.is_empty() {
+                lines.push("wpa_cli returned no output".to_owned());
+            }
+        } else {
+            lines.push("no supplicant socket found".to_owned());
+        }
+        lines.push(String::new());
+        lines.push("=== /proc/net/wireless ===".to_owned());
+        lines.push(
+            fs::read_to_string("/proc/net/wireless")
+                .unwrap_or_else(|_| "not available".to_owned())
+                .trim_end()
+                .to_owned(),
+        );
+        lines.push(String::new());
+        lines.push("=== iw dev wlan0 link ===".to_owned());
+        let link = command_output("iw", &["dev", "wlan0", "link"]);
+        lines.push(if link.trim().is_empty() {
+            "iw not available or not connected".to_owned()
+        } else {
+            link.trim_end().to_owned()
+        });
+        lines.push(String::new());
+        lines.push("=== current connection ===".to_owned());
+        let wifi = command_output("cmd", &["wifi", "status"]);
+        let mut connection = wifi
+            .lines()
+            .find(|line| line.contains("WifiInfo:"))
+            .map(str::to_owned);
+        if connection.is_none() {
+            let dumpsys = command_output("dumpsys", &["wifi"]);
+            connection = dumpsys
+                .lines()
+                .find(|line| line.contains("mWifiInfo") || line.contains("WifiInfo"))
+                .map(str::to_owned);
+        }
+        if let Some(line) = connection {
+            lines.push(line.trim().to_owned());
+        } else {
+            lines.push("not connected or dumpsys unavailable".to_owned());
+        }
+        let debug = lines.join("\n");
+        Ok(format!(
+            "{{\"status\":\"success\",\"content\":{}}}",
+            json_string(&base64_encode(debug.as_bytes()))
+        ))
+    }
+}
+
+#[derive(Debug)]
+struct SnapshotRecord {
+    id: String,
+    epoch: u64,
+    label: String,
+    mode: String,
+    size: u64,
+}
+
+pub fn apply_patch(config_path: &Path, patch_path: &Path) -> io::Result<usize> {
+    let patch = fs::read(patch_path)?;
+    apply_patch_content(config_path, &patch)
+}
+
+fn apply_patch_content(config_path: &Path, patch: &[u8]) -> io::Result<usize> {
+    let config = fs::read(config_path)?;
+    let config_text = String::from_utf8_lossy(&config);
+    let patch_text = String::from_utf8_lossy(patch);
+    let (keys, values) = parse_patch(&patch_text);
+    let output = rewrite_config(&config_text, &keys, &values);
+    if output.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "patch produced an empty config",
+        ));
+    }
+    atomic_write(config_path, output.as_bytes())?;
+    Ok(values.len())
+}
+
+fn parse_patch(patch: &str) -> (Vec<String>, HashMap<String, String>) {
+    let mut keys = Vec::new();
+    let mut values = HashMap::new();
+    for line in patch.lines() {
+        if line.trim_start().starts_with('#') || line.trim().is_empty() {
+            continue;
+        }
+        let Some((raw_key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let key = raw_key.trim_matches(|character: char| character.is_ascii_whitespace());
+        if key.is_empty() {
+            continue;
+        }
+        if !values.contains_key(key) {
+            keys.push(key.to_owned());
+        }
+        values.insert(key.to_owned(), value.to_owned());
+    }
+    (keys, values)
+}
+
+fn rewrite_config(config: &str, keys: &[String], values: &HashMap<String, String>) -> String {
+    let mut output = String::new();
+    let mut applied = HashSet::new();
+    for line in config.lines() {
+        let candidate = line.trim_start_matches(|character: char| {
+            character == '#' || character.is_ascii_whitespace()
+        });
+        if let Some((raw_key, _)) = candidate.split_once('=') {
+            let key: String = raw_key
+                .chars()
+                .filter(|character| !character.is_ascii_whitespace())
+                .collect();
+            if let Some(value) = values.get(&key) {
+                output.push_str(&key);
+                output.push('=');
+                output.push_str(value);
+                output.push('\n');
+                applied.insert(key);
+                continue;
+            }
+        }
+        if line.starts_with("END")
+            && line[3..]
+                .chars()
+                .all(|character| character.is_ascii_whitespace())
+        {
+            append_unapplied(&mut output, keys, values, &mut applied);
+        }
+        output.push_str(line);
+        output.push('\n');
+    }
+    append_unapplied(&mut output, keys, values, &mut applied);
+    output
+}
+
+fn append_unapplied(
+    output: &mut String,
+    keys: &[String],
+    values: &HashMap<String, String>,
+    applied: &mut HashSet<String>,
+) {
+    for key in keys {
+        if applied.insert(key.clone()) {
+            output.push_str(key);
+            output.push('=');
+            if let Some(value) = values.get(key) {
+                output.push_str(value);
+            }
+            output.push('\n');
+        }
+    }
+}
+
+fn atomic_write(path: &Path, data: &[u8]) -> io::Result<()> {
+    let parent = path.parent().unwrap_or(Path::new("."));
+    fs::create_dir_all(parent)?;
+    let mut temporary_path = None;
+    let mut temporary_file = None;
+    for _ in 0..100 {
+        let sequence = TEMP_FILE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let candidate = temp_path(path, sequence);
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(file) => {
+                temporary_path = Some(candidate);
+                temporary_file = Some(file);
+                break;
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    let temporary_path = temporary_path.ok_or_else(|| {
+        io::Error::new(io::ErrorKind::AlreadyExists, "could not allocate temp file")
+    })?;
+    let mut file = temporary_file.expect("temporary file and path are assigned together");
+    let result = (|| {
+        file.write_all(data)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&temporary_path, path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(temporary_path);
+    }
+    result
+}
+
+fn temp_path(path: &Path, sequence: usize) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".wct.{}.{}.tmp", std::process::id(), sequence));
+    path.with_file_name(name)
+}
+
+fn backup_once(config: &Path) -> io::Result<()> {
+    let backup = append_suffix(config, ".bak");
+    if !backup.exists() {
+        fs::copy(config, backup)?;
+    }
+    Ok(())
+}
+
+fn append_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_os_string();
+    name.push(suffix);
+    PathBuf::from(name)
+}
+
+fn read_trimmed(path: &Path) -> Option<String> {
+    fs::read_to_string(path)
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+}
+
+fn symlink_basename(path: &Path) -> String {
+    fs::read_link(path)
+        .ok()
+        .and_then(|target| {
+            target
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+        })
+        .unwrap_or_default()
+}
+
+fn driver_name() -> String {
+    let name = symlink_basename(&Path::new(WLAN_DEVICE).join("driver"));
+    if name.is_empty() {
+        "unknown".to_owned()
+    } else {
+        name
+    }
+}
+
+fn proc_module_loaded(name: &str) -> bool {
+    fs::read_to_string("/proc/modules")
+        .map(|modules| {
+            modules
+                .lines()
+                .any(|line| line.split_whitespace().next() == Some(name))
+        })
+        .unwrap_or(false)
+}
+
+fn command_exists(command: &str) -> bool {
+    if command.contains('/') {
+        return Path::new(command).is_file();
+    }
+    std::env::var_os("PATH")
+        .map(|path| std::env::split_paths(&path).any(|directory| directory.join(command).is_file()))
+        .unwrap_or(false)
+}
+
+fn run_command(command: &str, args: &[&str]) -> io::Result<Output> {
+    let mut child = Command::new(command)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let mut stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| io::Error::other("failed to capture command stdout"))?;
+    let mut stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| io::Error::other("failed to capture command stderr"))?;
+    let stdout_reader = thread::spawn(move || {
+        let mut output = Vec::new();
+        stdout.read_to_end(&mut output).map(|_| output)
+    });
+    let stderr_reader = thread::spawn(move || {
+        let mut output = Vec::new();
+        stderr.read_to_end(&mut output).map(|_| output)
+    });
+    let started = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let stdout = stdout_reader
+                    .join()
+                    .map_err(|_| io::Error::other("stdout reader thread panicked"))??;
+                let stderr = stderr_reader
+                    .join()
+                    .map_err(|_| io::Error::other("stderr reader thread panicked"))??;
+                return Ok(Output {
+                    status,
+                    stdout,
+                    stderr,
+                });
+            }
+            Ok(None) if started.elapsed() < COMMAND_TIMEOUT => {
+                thread::sleep(Duration::from_millis(20));
+            }
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stdout_reader.join();
+                let _ = stderr_reader.join();
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!("command {command} exceeded {COMMAND_TIMEOUT:?}"),
+                ));
+            }
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stdout_reader.join();
+                let _ = stderr_reader.join();
+                return Err(error);
+            }
+        }
+    }
+}
+
+fn command_output(command: &str, args: &[&str]) -> String {
+    run_command(command, args)
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+        .unwrap_or_default()
+}
+
+fn getprop(name: &str) -> String {
+    command_output("getprop", &[name]).trim().to_owned()
+}
+
+fn first_nonempty<const N: usize>(values: [String; N]) -> String {
+    values
+        .into_iter()
+        .find(|value| !value.trim().is_empty())
+        .unwrap_or_default()
+}
+
+fn resolve_alias(alias_file: &Path, device: &str) -> String {
+    fs::read_to_string(alias_file)
+        .ok()
+        .and_then(|content| {
+            content.lines().find_map(|line| {
+                let line = line.trim();
+                if line.starts_with('#') {
+                    return None;
+                }
+                let (name, alias) = line.split_once('=')?;
+                name.eq_ignore_ascii_case(device)
+                    .then(|| alias.trim().to_owned())
+            })
+        })
+        .filter(|alias| !alias.is_empty())
+        .unwrap_or_else(|| device.to_owned())
+}
+
+fn has_profiles(directory: &Path) -> bool {
+    directory.join("perf.patch").is_file() && directory.join("balanced.patch").is_file()
+}
+
+fn parse_wifi_info(
+    line: &str,
+    rssi: &mut String,
+    speed: &mut String,
+    freq: &mut String,
+    ssid: &mut String,
+) {
+    if let Some(value) = quoted_value_after(line, "SSID:") {
+        *ssid = value;
+    }
+    if let Some(value) = integer_after(line, "RSSI:") {
+        *rssi = format!("{value} dBm");
+    }
+    if let Some(value) = integer_after(line, "Link speed:") {
+        *speed = format!("{value} Mbps");
+    }
+    if let Some(value) = integer_after(line, "Frequency:") {
+        *freq = format!("{value} MHz");
+    }
+}
+
+fn quoted_value_after(line: &str, key: &str) -> Option<String> {
+    let start = line.find(key)? + key.len();
+    let remainder = line[start..].trim_start();
+    let remainder = remainder.strip_prefix('"')?;
+    Some(remainder.split('"').next()?.to_owned())
+}
+
+fn integer_after(line: &str, key: &str) -> Option<String> {
+    let start = line.find(key)? + key.len();
+    let value = line[start..]
+        .trim_start()
+        .chars()
+        .take_while(|character| character.is_ascii_digit() || *character == '-')
+        .collect::<String>();
+    (!value.is_empty()).then_some(value)
+}
+
+fn key_value(text: &str, key: &str) -> Option<String> {
+    text.lines().find_map(|line| {
+        let (name, value) = line.split_once('=')?;
+        (name.trim() == key).then(|| value.trim().to_owned())
+    })
+}
+
+fn find_pci_id() -> String {
+    let directory = Path::new("/sys/bus/pci/devices");
+    let entries = match fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(_) => return "unknown".to_owned(),
+    };
+    for entry in entries.flatten() {
+        let class = read_trimmed(&entry.path().join("class")).unwrap_or_default();
+        if ["0x028000", "0x028900", "0x020000"].contains(&class.as_str()) {
+            let vendor = read_trimmed(&entry.path().join("vendor"))
+                .unwrap_or_default()
+                .trim_start_matches("0x")
+                .to_owned();
+            let device = read_trimmed(&entry.path().join("device"))
+                .unwrap_or_default()
+                .trim_start_matches("0x")
+                .to_owned();
+            return format!("{vendor}:{device}");
+        }
+    }
+    "unknown".to_owned()
+}
+
+fn find_sdio_modalias() -> String {
+    for directory in [
+        PathBuf::from("/sys/bus/sdio/devices"),
+        PathBuf::from("/sys/bus/mmc/devices"),
+    ] {
+        if let Ok(entries) = fs::read_dir(directory) {
+            for entry in entries.flatten() {
+                if let Some(value) = read_trimmed(&entry.path().join("modalias")) {
+                    return value;
+                }
+                if let Ok(children) = fs::read_dir(entry.path()) {
+                    for child in children.flatten() {
+                        if let Some(value) = read_trimmed(&child.path().join("modalias")) {
+                            return value;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    "unknown".to_owned()
+}
+
+fn find_dt_compatible(device: &Path) -> String {
+    for path in [
+        device.join("of_node/compatible"),
+        device.join("../of_node/compatible"),
+        PathBuf::from("/sys/firmware/devicetree/base/soc/wifi/compatible"),
+        PathBuf::from("/sys/firmware/devicetree/base/soc/qcom,wcnss-wlan/compatible"),
+    ] {
+        if let Ok(content) = fs::read(path) {
+            let value = content
+                .split(|byte| *byte == 0)
+                .filter(|part| !part.is_empty())
+                .map(|part| String::from_utf8_lossy(part))
+                .collect::<Vec<_>>()
+                .join(",");
+            if !value.is_empty() {
+                return value;
+            }
+        }
+    }
+    "unknown".to_owned()
+}
+
+fn identify_chip(
+    pci: &str,
+    dt: &str,
+    soc_id: &str,
+    machine: &str,
+    chip_map: &Path,
+    subsystem: &str,
+    driver: &str,
+) -> String {
+    let known = match pci {
+        "17cb:1101" => "QCA6390",
+        "17cb:1103" => "WCN6855",
+        "17cb:1104" => "WCN6750",
+        "17cb:1110" => "QCA6490",
+        "17cb:1112" => "WCN7850",
+        "17cb:0042" => "QCA6174A",
+        "168c:003e" => "QCA6174",
+        "168c:0041" => "QCA9377",
+        "168c:0042" => "QCA9984",
+        "168c:0046" => "QCA9887",
+        "168c:0056" => "QCA9888",
+        "168c:0050" => "QCA10.2",
+        _ => "",
+    };
+    if !known.is_empty() {
+        return known.to_owned();
+    }
+    if pci.contains(':') && pci != "unknown" {
+        return format!("PCI-{pci}");
+    }
+    if (driver == "icnss" || subsystem == "platform") && soc_id == "394" {
+        return match machine.to_ascii_uppercase().as_str() {
+            "TRINKET" => "WCN3990 (SDM665/Trinket)".to_owned(),
+            "LAGOON" => "WCN3998 (SD732G/Lagoon)".to_owned(),
+            _ => format!("WCN3990/WCN3998 (SoC 394/{machine})"),
+        };
+    }
+    if driver == "icnss" || subsystem == "platform" {
+        if let Ok(content) = fs::read_to_string(chip_map) {
+            if let Some(name) = content.lines().find_map(|line| {
+                if line.trim_start().starts_with('#') || line.trim().is_empty() {
+                    return None;
+                }
+                let (id, name) = line.split_once('\t')?;
+                (id == soc_id).then(|| name.trim().to_owned())
+            }) {
+                return name;
+            }
+        }
+        let address = find_wcss_addr();
+        return match address.as_str() {
+            "c800000" | "a000000" => format!("WCN3990 (SNOC@{address})"),
+            "18800000" => "WCN3998 (SNOC@18800000)".to_owned(),
+            "18900000" => "WCN6750 (SNOC@18900000)".to_owned(),
+            _ if soc_id != "unknown" => format!("WCN-SNOC (SoC {soc_id})"),
+            _ => "unknown".to_owned(),
+        };
+    }
+    for token in dt.split(',') {
+        let lower = token.to_ascii_lowercase();
+        if let Some(index) = ["qca", "wcn", "qcn", "wil"]
+            .iter()
+            .filter_map(|prefix| lower.find(prefix))
+            .min()
+        {
+            return token[index..].replace('-', "_").to_ascii_uppercase();
+        }
+    }
+    "unknown".to_owned()
+}
+
+fn find_firmware_version() -> String {
+    for socket in WPA_SOCKETS {
+        if !Path::new(socket).exists() {
+            continue;
+        }
+        let directory = Path::new(socket).parent().unwrap_or(Path::new("/"));
+        let status = command_output(
+            "wpa_cli",
+            &["-i", "wlan0", "-p", &directory.to_string_lossy(), "status"],
+        );
+        if let Some(value) = status.lines().find_map(|line| {
+            let (key, value) = line.split_once('=')?;
+            matches!(
+                key.to_ascii_lowercase().as_str(),
+                "fw_version" | "firmware_version" | "wifi_generation"
+            )
+            .then(|| value.trim().to_owned())
+        }) {
+            return value;
+        }
+    }
+    let iw = command_output("iw", &["dev", "wlan0", "info"]);
+    iw.lines()
+        .find(|line| {
+            let line = line.trim().to_ascii_lowercase();
+            line.contains("firmware") || line.contains("wiphy")
+        })
+        .map(str::trim)
+        .unwrap_or("unknown")
+        .to_owned()
+}
+
+fn find_bdf() -> String {
+    for directory in [
+        "/vendor/firmware/wlan/qca_cld",
+        "/vendor/firmware/wlan",
+        "/firmware/wlan",
+        "/vendor/etc/wifi",
+    ] {
+        if let Ok(entries) = fs::read_dir(directory) {
+            if let Some(name) = entries.flatten().find_map(|entry| {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                (name.starts_with("bdf_") && name.ends_with(".bin")).then_some(name)
+            }) {
+                return name;
+            }
+        }
+    }
+    let dmesg = command_output("dmesg", &[]);
+    if let Some(name) = dmesg.lines().rev().find_map(|line| {
+        let line_lower = line.to_ascii_lowercase();
+        if line_lower.contains("regdb")
+            || !(line_lower.contains("wlfw_send_bdf_download_req")
+                || line_lower.contains("bdf file"))
+        {
+            return None;
+        }
+        line.split_whitespace().find_map(|token| {
+            let token_lower = token.to_ascii_lowercase();
+            let start = token_lower.find("bdf_")?;
+            let end = token[start..].find(".bin")? + start + ".bin".len();
+            Some(token[start..end].to_owned())
+        })
+    }) {
+        return name;
+    }
+    "unknown".to_owned()
+}
+
+fn find_wcss_addr() -> String {
+    let root = Path::new("/sys/devices");
+    let mut pending = vec![(root.to_path_buf(), 0usize)];
+    while let Some((directory, depth)) = pending.pop() {
+        if depth > 5 {
+            continue;
+        }
+        let Ok(entries) = fs::read_dir(&directory) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.contains("icnss") {
+                if let Some((address, _)) = name.split_once(".qcom,icnss") {
+                    if !address.is_empty() && address.chars().all(|c| c.is_ascii_hexdigit()) {
+                        return address.to_owned();
+                    }
+                }
+            }
+            if entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false) {
+                pending.push((path, depth + 1));
+            }
+        }
+    }
+    "unknown".to_owned()
+}
+
+fn now_epoch() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or_default()
+}
+
+fn sanitize_manifest_field(value: &str) -> String {
+    value
+        .chars()
+        .filter(|character| *character != '\t' && *character != '\n' && *character != '\r')
+        .collect()
+}
+
+fn valid_snapshot_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.chars().all(|character| {
+            character.is_ascii_alphanumeric() || character == '_' || character == '-'
+        })
+}
+
+fn sync_filesystems() {
+    let _ = run_command("sync", &[]);
+}
+
+fn json_string(value: &str) -> String {
+    let mut output = String::with_capacity(value.len() + 2);
+    output.push('"');
+    for character in value.chars() {
+        match character {
+            '"' => output.push_str("\\\""),
+            '\\' => output.push_str("\\\\"),
+            '\u{08}' => output.push_str("\\b"),
+            '\u{0c}' => output.push_str("\\f"),
+            '\n' => output.push_str("\\n"),
+            '\r' => output.push_str("\\r"),
+            '\t' => output.push_str("\\t"),
+            character if character < '\u{20}' => {
+                output.push_str(&format!("\\u{:04x}", character as u32));
+            }
+            character => output.push(character),
+        }
+    }
+    output.push('"');
+    output
+}
+
+fn json_status(status: &str, message: &str) -> String {
+    format!(
+        "{{\"status\":{},\"message\":{}}}",
+        json_string(status),
+        json_string(message)
+    )
+}
+
+fn json_error(message: &str) -> String {
+    json_status("error", message)
+}
+
+fn json_object(fields: &[(&str, String)]) -> String {
+    let body = fields
+        .iter()
+        .map(|(key, value)| format!("{}:{}", json_string(key), json_string(value)))
+        .collect::<Vec<_>>()
+        .join(",");
+    format!("{{{body}}}")
+}
+
+fn base64_encode(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut output = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let a = chunk[0];
+        let b = *chunk.get(1).unwrap_or(&0);
+        let c = *chunk.get(2).unwrap_or(&0);
+        output.push(TABLE[(a >> 2) as usize] as char);
+        output.push(TABLE[(((a & 0x03) << 4) | (b >> 4)) as usize] as char);
+        output.push(if chunk.len() > 1 {
+            TABLE[(((b & 0x0f) << 2) | (c >> 6)) as usize] as char
+        } else {
+            '='
+        });
+        output.push(if chunk.len() > 2 {
+            TABLE[(c & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+    }
+    output
+}
+
+fn base64_decode(input: &str) -> Result<Vec<u8>, ()> {
+    let mut output = Vec::with_capacity(input.len() * 3 / 4);
+    let mut buffer = 0u32;
+    let mut bits = 0u8;
+    for byte in input.bytes().filter(|byte| !byte.is_ascii_whitespace()) {
+        let value = match byte {
+            b'A'..=b'Z' => byte - b'A',
+            b'a'..=b'z' => byte - b'a' + 26,
+            b'0'..=b'9' => byte - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' => break,
+            _ => return Err(()),
+        };
+        buffer = (buffer << 6) | value as u32;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            output.push((buffer >> bits) as u8);
+            buffer &= (1 << bits) - 1;
+        }
+    }
+    Ok(output)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::time::Instant;
+
+    struct TestTree {
+        root: PathBuf,
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn external_commands_are_terminated_when_they_exceed_the_timeout() {
+        let started = Instant::now();
+        let error = run_command("sleep", &["10"]).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert!(started.elapsed() < COMMAND_TIMEOUT + Duration::from_secs(1));
+    }
+
+    impl TestTree {
+        fn new() -> Self {
+            let root = std::env::temp_dir().join(format!(
+                "wct-rust-tests-{}-{}",
+                std::process::id(),
+                TEMP_FILE_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::create_dir_all(&root).unwrap();
+            Self { root }
+        }
+
+        fn app(&self) -> App {
+            App::new(self.root.join("module"), self.root.join("state"))
+        }
+
+        fn config(&self, contents: &str) -> PathBuf {
+            let path = self.root.join("module/system/vendor/etc/wifi/config.ini");
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(
+                self.root.join("module/config_rel_path.txt"),
+                "vendor/etc/wifi/config.ini\n",
+            )
+            .unwrap();
+            fs::write(&path, contents).unwrap();
+            path
+        }
+    }
+
+    impl Drop for TestTree {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+
+    #[test]
+    fn updates_active_and_commented_keys_and_inserts_before_end() {
+        let tree = TestTree::new();
+        let config = tree.config("gEnableBmps=1\n# TxPower2g = 10\nEND\n");
+        let patch = tree.root.join("profile.patch");
+        fs::write(&patch, "# tuning\n gEnableBmps =0\nTxPower2g=17\n").unwrap();
+        assert_eq!(apply_patch(&config, &patch).unwrap(), 2);
+        assert_eq!(
+            fs::read_to_string(config).unwrap(),
+            "gEnableBmps=0\nTxPower2g=17\nEND\n"
+        );
+    }
+
+    #[test]
+    fn duplicate_patch_keys_use_last_value_and_missing_keys_append() {
+        let tree = TestTree::new();
+        let config = tree.config("other=keep");
+        let patch = tree.root.join("profile.patch");
+        fs::write(&patch, "new=first\nnew=last\n").unwrap();
+        assert_eq!(apply_patch(&config, &patch).unwrap(), 1);
+        assert_eq!(
+            fs::read_to_string(config).unwrap(),
+            "other=keep\nnew=last\n"
+        );
+    }
+
+    #[test]
+    fn base64_round_trip_and_json_escaping() {
+        let input = "SSID: \"a\\b\"\n✓";
+        assert_eq!(
+            base64_decode(&base64_encode(input.as_bytes())).unwrap(),
+            input.as_bytes()
+        );
+        assert_eq!(json_string("a\"b\n"), "\"a\\\"b\\n\"");
+    }
+
+    #[test]
+    fn snapshot_actions_round_trip_and_reject_traversal() {
+        let tree = TestTree::new();
+        let config = tree.config("key=original\n");
+        let app = tree.app();
+        assert!(app
+            .snapshot_create("manual")
+            .unwrap()
+            .contains("\"status\":\"success\""));
+        fs::write(&config, "key=changed\n").unwrap();
+        let listed = app.snapshot_list().unwrap();
+        assert!(listed.contains("manual"));
+        let id = app.snapshot_records().unwrap()[0].id.clone();
+        assert!(app
+            .snapshot_restore("../escape")
+            .unwrap()
+            .contains("\"status\":\"error\""));
+        assert!(app
+            .snapshot_restore(&id)
+            .unwrap()
+            .contains("\"status\":\"success\""));
+        assert_eq!(fs::read_to_string(config).unwrap(), "key=original\n");
+    }
+
+    #[test]
+    fn profile_apply_creates_backup_snapshot_and_updates_description() {
+        let tree = TestTree::new();
+        let config = tree.config("power=1\nEND\n");
+        let module = tree.root.join("module");
+        fs::create_dir_all(module.join("patches/devices/test")).unwrap();
+        fs::write(module.join("patch_source.txt"), "device:test\n").unwrap();
+        fs::write(
+            module.join("patch_dir.txt"),
+            module
+                .join("patches/devices/test")
+                .to_string_lossy()
+                .as_bytes(),
+        )
+        .unwrap();
+        fs::write(module.join("patches/devices/test/perf.patch"), "power=0\n").unwrap();
+        fs::write(module.join("module.prop"), "description=Wi-Fi module\n").unwrap();
+
+        let result = tree.app().apply_mode("perf").unwrap();
+        assert!(result.contains("\"status\":\"success\""));
+        assert!(config.with_file_name("config.ini.bak").is_file());
+        assert!(fs::read_to_string(config).unwrap().contains("power=0"));
+        assert!(tree.app().snapshot_records().unwrap().len() == 1);
+        assert!(fs::read_to_string(module.join("module.prop"))
+            .unwrap()
+            .contains("[⚡ Performance]"));
+    }
+
+    #[test]
+    fn install_preparation_resolves_generic_profile_and_records_paths() {
+        let tree = TestTree::new();
+        let module = tree.root.join("module");
+        fs::create_dir_all(module.join("patches/generic_qcom")).unwrap();
+        fs::write(module.join("patches/generic_qcom/perf.patch"), "x=1\n").unwrap();
+        fs::write(module.join("patches/generic_qcom/balanced.patch"), "x=0\n").unwrap();
+        let output = tree.app().prepare_install().unwrap();
+        assert!(output.contains("\tgeneric_qcom\t"));
+        assert_eq!(
+            fs::read_to_string(module.join("patch_source.txt")).unwrap(),
+            "generic_qcom\n"
+        );
+        assert!(fs::read_to_string(module.join("patch_dir.txt"))
+            .unwrap()
+            .contains("patches/generic_qcom"));
+    }
+
+    #[test]
+    fn patch_resolution_prefers_exact_device_then_alias_then_soc_then_generic() {
+        let tree = TestTree::new();
+        let app = tree.app();
+        let root = tree.root.join("module/patches");
+        for directory in [
+            "devices/exact",
+            "devices/alias-target",
+            "soc/test-soc",
+            "generic_qcom",
+        ] {
+            let path = root.join(directory);
+            fs::create_dir_all(&path).unwrap();
+            fs::write(path.join("perf.patch"), "x=1\n").unwrap();
+            fs::write(path.join("balanced.patch"), "x=0\n").unwrap();
+        }
+        fs::write(
+            tree.root.join("module/device_aliases.txt"),
+            "alias-device=alias-target\n",
+        )
+        .unwrap();
+
+        assert_eq!(
+            app.resolve_patch_details("exact", "test-soc").unwrap().1,
+            "device:exact"
+        );
+        assert_eq!(
+            app.resolve_patch_details("alias-device", "test-soc")
+                .unwrap()
+                .1,
+            "device-alias:alias-target"
+        );
+        assert_eq!(
+            app.resolve_patch_details("unknown", "test-soc").unwrap().1,
+            "soc:test-soc"
+        );
+        assert_eq!(
+            app.resolve_patch_details("unknown", "unknown-soc")
+                .unwrap()
+                .1,
+            "generic_qcom"
+        );
+    }
+
+    #[test]
+    fn boot_restore_reapplies_the_saved_profile() {
+        let tree = TestTree::new();
+        let config = tree.config("power=1\nEND\n");
+        let module = tree.root.join("module");
+        fs::create_dir_all(module.join("patches/devices/test")).unwrap();
+        fs::write(module.join("patch_source.txt"), "device:test\n").unwrap();
+        fs::write(
+            module.join("patch_dir.txt"),
+            module
+                .join("patches/devices/test")
+                .to_string_lossy()
+                .as_bytes(),
+        )
+        .unwrap();
+        fs::write(module.join("patches/devices/test/perf.patch"), "power=0\n").unwrap();
+        fs::write(
+            module.join("patches/devices/test/balanced.patch"),
+            "power=1\n",
+        )
+        .unwrap();
+        fs::write(module.join("module.prop"), "description=Wi-Fi module\n").unwrap();
+        fs::create_dir_all(tree.root.join("state")).unwrap();
+        fs::write(tree.root.join("state/mode_status.txt"), "perf\n").unwrap();
+
+        assert!(tree
+            .app()
+            .run_action("boot_restore", None)
+            .contains("\"status\":\"success\""));
+        assert!(fs::read_to_string(config).unwrap().contains("power=0"));
+    }
+}
