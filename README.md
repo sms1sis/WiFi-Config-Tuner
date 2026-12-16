@@ -80,11 +80,40 @@ Your saved profile (`perf`/`balanced`/`custom`/`stock`) is preserved automatical
 
 ## Packaging
 
-To package the module yourself, run the following command in the project root:
+### Build a dev test ZIP (Linux host, arm64 Android device)
+
+Install Rust and the Android NDK first. Set `ANDROID_NDK_HOME` to your installed
+NDK directory, then run these commands from the project root:
 
 ```sh
+export ANDROID_NDK_HOME="$HOME/Android/Sdk/ndk/<ndk-version>"
+export ANDROID_API_LEVEL=24
+export NDK_BIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+
+rustup target add aarch64-linux-android
+export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDK_BIN/aarch64-linux-android${ANDROID_API_LEVEL}-clang"
+
+# Run the host-side unit tests, then build the Android executable.
+cargo test --manifest-path rust/Cargo.toml
+cargo build --manifest-path rust/Cargo.toml --release --target aarch64-linux-android
+
+# The module uses this binary when it is executable; otherwise it falls back to awk.
+install -m 755 rust/target/aarch64-linux-android/release/wct-backend ./wct-backend
+
+# Remove any previous ZIP so deleted files cannot linger in the archive.
+rm -f WiFi-Config-Tuner.zip
 zip -r WiFi-Config-Tuner.zip . -x ".git/*" ".gitignore" "README.md" "LICENSE" "screenshots/*" "changelog.md" "rust/target/*"
+
+# Confirm the Rust executable was packaged.
+unzip -l WiFi-Config-Tuner.zip | grep 'wct-backend'
 ```
+
+For an x86_64 Linux host, the NDK toolchain directory is `linux-x86_64`; use
+the matching NDK host directory on macOS. Check the test device ABI with
+`adb shell getprop ro.product.cpu.abi`—these commands build for `arm64-v8a`.
+The generated ZIP can be copied to the device and installed through the root
+manager's module installer. Test profile changes on a device where you can
+recover from a bad Wi-Fi configuration.
 
 ### Rust migration (development branch)
 
@@ -99,8 +128,9 @@ Run the Rust unit tests on a development machine with:
 cargo test --manifest-path rust/Cargo.toml
 ```
 
-For Android packaging, cross-compile `wct-backend` for the target device and
-place the resulting executable in the module root before creating the ZIP.
+The build commands above cross-compile `wct-backend` and place it in the module
+root before creating the test ZIP. If you package without that binary, the
+existing shell/awk patch engine remains active.
 
 ---
 
