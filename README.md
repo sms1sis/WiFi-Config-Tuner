@@ -1,11 +1,9 @@
 # WiFi Config Tuner
 
-> **Generic Qualcomm Edition** — patch-based Wi-Fi tuning for any Qualcomm Android device, managed through a clean WebUI inside your root manager.
->
-> *(Formerly "WiFi Config Switcher" — renamed in v7.0.0. See [Upgrading](#upgrading-from-wifi-config-switcher-pre-v700) if you have an existing install.)*
+> **Generic Qualcomm Edition** — Rust-powered, patch-based Wi-Fi tuning for Qualcomm Android devices, managed through a clean WebUI inside your root manager.
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-v7.2.1-blue?style=flat-square"/>
+  <img src="https://img.shields.io/badge/version-v7.2.2-blue?style=flat-square"/>
   <img src="https://img.shields.io/badge/platform-Qualcomm-red?style=flat-square"/>
   <img src="https://img.shields.io/badge/root-Universal-orange?style=flat-square"/>
   <img src="https://img.shields.io/badge/license-GPL--3.0-green?style=flat-square"/>
@@ -176,14 +174,18 @@ The generated ZIP can be copied to the device and installed through the root
 manager's module installer. Test profile changes on a device where you can
 recover from a bad Wi-Fi configuration.
 
-### Rust migration (development branch)
+### Rust backend
 
-The WebUI and boot/install hooks continue to use the root manager's supported
-HTML WebView and shell entry points. `backend.sh` is now only a compatibility
-launcher; all runtime backend actions are implemented by `wct-backend` in Rust:
-profile application, config editing and restore, snapshots, driver detection
-and reload, stats, custom profiles, and diagnostics. The binary is required in
-the module root; there is no shell/awk backend fallback.
+The WebUI calls a Rust `wct-backend` executable for profile application,
+configuration editing and restore, snapshots, driver detection and reload,
+stats, custom profiles, and diagnostics. `backend.sh` remains only as the
+compatibility entry point used by the WebView; it forwards actions to Rust and
+does not provide a shell backend fallback. The executable must be present in
+the module root.
+
+The UI itself remains HTML/CSS/JavaScript in the root manager's WebView.
+Installer and boot hooks remain small shell entry points because root managers
+invoke those scripts directly; their backend operations are handled by Rust.
 
 Run the Rust unit tests on a development machine with:
 
