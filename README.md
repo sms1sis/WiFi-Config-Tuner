@@ -119,16 +119,24 @@ test -x "$CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER"
 cargo test --manifest-path rust/Cargo.toml
 cargo build --manifest-path rust/Cargo.toml --release --target aarch64-linux-android
 
-# Assemble only runtime module files in a clean staging directory. The Android
-# executable is copied from the build output; no Rust source or Cargo files ship.
+# Assemble only runtime files in a clean staging directory. Generate a minimal
+# module.prop without optional OTA/banner metadata; documentation, source, and
+# artwork are not copied.
 rm -rf dist/module
-mkdir -p dist/module
-cp module.prop customize.sh service.sh backend.sh update.json banner.png chip_map.tsv device_aliases.txt dist/module/
-cp -R webroot patches dist/module/
+mkdir -p dist/module/webroot
+sed '/^updateJson=/d; /^banner=/d' module.prop > dist/module/module.prop
+cp customize.sh service.sh backend.sh chip_map.tsv device_aliases.txt dist/module/
+cp webroot/index.html dist/module/webroot/
+find patches -type f -name '*.patch' -exec sh -c '
+    for file do
+        mkdir -p "dist/module/$(dirname "$file")"
+        cp "$file" "dist/module/$file"
+    done
+' sh {} +
 cp rust/target/aarch64-linux-android/release/wct-backend dist/module/wct-backend
 chmod 755 dist/module/wct-backend
 
-# Create a fresh ZIP from the staging directory.
+# Create a fresh ZIP containing only the staged module runtime.
 rm -f WiFi-Config-Tuner.zip
 cd dist/module
 zip -r ../../WiFi-Config-Tuner.zip *
@@ -137,10 +145,13 @@ cd ../..
 
 These packaging commands run on the build host. `cp` copies the cross-compiled
 Android executable into a temporary module staging directory; it does not
-install software on the host. The ZIP contains the module runtime files and
-`wct-backend`, not the Rust sources or `rust/target` build tree. Verify the
-result with `unzip -l WiFi-Config-Tuner.zip` before transferring it to the
-device.
+install software on the host. The ZIP contains only the required installer,
+backend, WebUI, patch profiles, lookup data, module metadata, and Rust
+executable. Patch contributor docs, repository docs, update metadata, banners,
+Rust sources, and the `rust/target` build tree are omitted. All `.patch` files
+are included so device/SoC/generic resolution still works across supported
+devices. Verify the contents with `unzip -l WiFi-Config-Tuner.zip` before
+transferring it to the device.
 
 In Fish, the linker assignment deliberately uses `$ANDROID_API_LEVEL` directly;
 do not use Bash's `${ANDROID_API_LEVEL}` syntax or pass `-clang` as an option to
