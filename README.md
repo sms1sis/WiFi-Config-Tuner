@@ -112,6 +112,7 @@ The WebUI is accessible directly from your root manager and shows:
 - **Driver pill** — detected driver type (`Modular · qca_cld3_wlan` or `Built-in · wlan`) with colour coding
 - **Patch profile card** — which patch is active and how it was matched (device / SoC / generic fallback)
 - **Live stats** — Signal (dBm), Link speed (Mbps), Frequency (MHz), SSID
+- Stats polling runs only while the Dashboard is selected and the WebView is visible; overlapping root queries are skipped.
 - **Reboot banner** — shown automatically when a built-in driver is detected after a config change
 - **Snapshot History** — timestamped rollback points on the Tools page, see below
 - **Custom Profile Builder** — guided parameter editor on the Tools page, see below

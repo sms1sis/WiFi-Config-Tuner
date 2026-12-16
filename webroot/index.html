@@ -1904,6 +1904,8 @@ class App {
     constructor() {
         this.ksu = new KsuBridge();
         this.processing = false;
+        this._statsInFlight = false;
+        this._statsTimer = null;
         this.driverType = 'unknown';
         this.driverName = 'unknown';
         this.customState = {};
@@ -1954,12 +1956,10 @@ class App {
         this.log('SYSTEM INIT…', 'system');
         this.loadVersion();
         await Promise.all([this.detectDriver(), this.loadPatchInfo(), this.checkMode()]);
-        this.fetchStats();
-        this._statsTimer = setInterval(() => this.fetchStats(), this.refreshInterval * 1000);
-        // Clean up timer when WebView navigates away or is destroyed
-        window.addEventListener('pagehide', () => {
-            if (this._statsTimer) { clearInterval(this._statsTimer); this._statsTimer = null; }
-        });
+        this._syncStatsPolling(true);
+        document.addEventListener('visibilitychange', () => this._syncStatsPolling(true));
+        window.addEventListener('pagehide', () => this._stopStatsPolling());
+        window.addEventListener('pageshow', () => this._syncStatsPolling(true));
         // Ctrl+F / Cmd+F opens search when on config page
         document.addEventListener('keydown', e => {
             if ((e.ctrlKey || e.metaKey) && e.key === 'f' && this.currentPage === 'config') {
@@ -2121,13 +2121,40 @@ class App {
     }
 
     // Stats
+    _canPollStats() {
+        return this.currentPage === 'dashboard' && !document.hidden;
+    }
+
+    _stopStatsPolling() {
+        if (this._statsTimer !== null) {
+            clearInterval(this._statsTimer);
+            this._statsTimer = null;
+        }
+    }
+
+    _syncStatsPolling(refreshNow = false) {
+        if (!this._canPollStats()) {
+            this._stopStatsPolling();
+            return;
+        }
+        if (this._statsTimer !== null) return;
+        if (refreshNow) this.fetchStats();
+        this._statsTimer = setInterval(() => this.fetchStats(), this.refreshInterval * 1000);
+    }
+
     async fetchStats() {
-        const d = parseJson(await this.ksu.runAction('stats'));
-        if (!d) return;
-        document.getElementById('stat-rssi').textContent  = d.rssi  || '--';
-        document.getElementById('stat-speed').textContent = d.speed || '--';
-        document.getElementById('stat-freq').textContent  = d.freq  || '--';
-        document.getElementById('stat-ssid').textContent  = d.ssid  || '--';
+        if (this._statsInFlight || !this._canPollStats()) return;
+        this._statsInFlight = true;
+        try {
+            const d = parseJson(await this.ksu.runAction('stats'));
+            if (!d) return;
+            document.getElementById('stat-rssi').textContent  = d.rssi  || '--';
+            document.getElementById('stat-speed').textContent = d.speed || '--';
+            document.getElementById('stat-freq').textContent  = d.freq  || '--';
+            document.getElementById('stat-ssid').textContent  = d.ssid  || '--';
+        } finally {
+            this._statsInFlight = false;
+        }
     }
 
     // Reset
@@ -2185,6 +2212,7 @@ class App {
     navigate(page) {
         if (this.currentPage === page) return;
         this.currentPage = page;
+        this._syncStatsPolling(page === 'dashboard');
 
         // Switch active page
         document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
@@ -2263,8 +2291,8 @@ class App {
         this.refreshInterval = secs;
         try { localStorage.setItem('wcs_interval', secs); } catch {}
         this._syncIntervalChecks(secs);
-        if (this._statsTimer) clearInterval(this._statsTimer);
-        this._statsTimer = setInterval(() => this.fetchStats(), secs * 1000);
+        this._stopStatsPolling();
+        this._syncStatsPolling(true);
         this.log(`[UI] Stats refresh: ${secs}s`, 'system');
     }
 
