@@ -319,19 +319,19 @@
             text-overflow: ellipsis;
         }
 
-        /* ---- Profile Buttons — grid so a 4th (Custom) button fits cleanly ---- */
+        /* ---- Profile Buttons ---- */
         .profile-row {
             display: grid;
-            grid-template-columns: repeat(4, 1fr);
+            grid-template-columns: repeat(2, minmax(0, 1fr));
             gap: 8px;
         }
 
         .prof-btn {
-            flex: 1;
             display: flex;
             align-items: center;
             justify-content: center;
             gap: 8px;
+            min-width: 0;
             padding: 13px 8px;
             border: 1px solid var(--border);
             border-radius: 3px;
@@ -341,6 +341,7 @@
             font-size: 0.62rem;
             letter-spacing: 1.5px;
             text-transform: uppercase;
+            white-space: nowrap;
             cursor: pointer;
             transition: all 0.15s;
             position: relative;
@@ -1249,9 +1250,11 @@
 
         @media (max-width: 380px) {
             .stats-grid { grid-template-columns: repeat(2, 1fr); }
-            .profile-row { grid-template-columns: repeat(2, 1fr); }
             .header-title { font-size: 1rem; letter-spacing: 2px; }
             .nav-btn { font-size: 0.52rem; letter-spacing: 0.5px; }
+        }
+        @media (max-width: 340px) {
+            .prof-btn .phint { display: none; }
         }
         /* ═══════════════════════════════════════════════
            SETTINGS PAGE

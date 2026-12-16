@@ -119,12 +119,12 @@ test -x "$CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER"
 cargo test --manifest-path rust/Cargo.toml
 cargo build --manifest-path rust/Cargo.toml --release --target aarch64-linux-android
 
-# Assemble only runtime files in a clean staging directory. Keep the module
-# banner metadata and its image; documentation and source are not copied.
+# Assemble only module files in a clean staging directory. Keep updater and
+# banner metadata with their referenced files; documentation and source are not
+# copied.
 rm -rf dist/module
 mkdir -p dist/module/webroot
-sed '/^updateJson=/d' module.prop > dist/module/module.prop
-cp customize.sh service.sh backend.sh chip_map.tsv device_aliases.txt dist/module/
+cp module.prop update.json customize.sh service.sh backend.sh chip_map.tsv device_aliases.txt dist/module/
 cp banner.png dist/module/
 cp webroot/index.html dist/module/webroot/
 find patches -type f -name '*.patch' -exec sh -c '
@@ -147,12 +147,18 @@ These packaging commands run on the build host. `cp` copies the cross-compiled
 Android executable into a temporary module staging directory; it does not
 install software on the host. The ZIP contains only the required installer,
 backend, WebUI, patch profiles, lookup data, module metadata, the module
-manager banner (`banner.png`), and Rust executable. Patch contributor docs,
-repository docs, update metadata, WebView artwork, Rust sources, and the
-`rust/target` build tree are omitted. All `.patch` files
+manager banner (`banner.png`), update metadata (`update.json`), and Rust
+executable. Patch contributor docs, repository docs, WebView artwork, Rust
+sources, and the `rust/target` build tree are omitted. All `.patch` files
 are included so device/SoC/generic resolution still works across supported
 devices. Verify the contents with `unzip -l WiFi-Config-Tuner.zip` before
-transferring it to the device.
+transferring it to the device. Confirm that the manager metadata and referenced
+files made it into the archive:
+
+```sh
+unzip -Z1 WiFi-Config-Tuner.zip | grep -E '^(update.json|banner.png)$'
+unzip -p WiFi-Config-Tuner.zip module.prop | grep -E '^(updateJson|banner)='
+```
 
 In Fish, the linker assignment deliberately uses `$ANDROID_API_LEVEL` directly;
 do not use Bash's `${ANDROID_API_LEVEL}` syntax or pass `-clang` as an option to
