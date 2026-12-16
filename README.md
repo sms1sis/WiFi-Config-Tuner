@@ -141,39 +141,6 @@ zip -r ../../WiFi-Config-Tuner.zip *
 cd ../..
 ```
 
-These packaging commands run on the build host. `cp` copies the cross-compiled
-Android executable into a temporary module staging directory; it does not
-install software on the host. The ZIP contains only the required installer,
-backend, WebUI, patch profiles, lookup data, module metadata, the module
-manager banner (`banner.png`), update metadata (`update.json`), and Rust
-executable. Patch contributor docs, repository docs, WebView artwork, Rust
-sources, and the `rust/target` build tree are omitted. All `.patch` files
-are included so device/SoC/generic resolution still works across supported
-devices. Verify the contents with `unzip -l WiFi-Config-Tuner.zip` before
-transferring it to the device. Confirm that the manager metadata and referenced
-files made it into the archive:
-
-```sh
-unzip -Z1 WiFi-Config-Tuner.zip | grep -E '^(update.json|banner.png)$'
-unzip -p WiFi-Config-Tuner.zip module.prop | grep -E '^(updateJson|banner)='
-```
-
-In Fish, the linker assignment deliberately uses `$ANDROID_API_LEVEL` directly;
-do not use Bash's `${ANDROID_API_LEVEL}` syntax or pass `-clang` as an option to
-`string join`. If the `test -x` check fails, verify `ANDROID_NDK_HOME`, the NDK
-host directory (`linux-x86_64` on Linux), and that the NDK contains
-`aarch64-linux-android<API_LEVEL>-clang` under
-`toolchains/llvm/prebuilt/<host>/bin`. Set `ANDROID_HOME` first if your SDK is
-not in the default `$HOME/Android/Sdk` location. To use a different API level,
-change `ANDROID_API_LEVEL` in the shell setup.
-
-For an x86_64 Linux host, the NDK toolchain directory is `linux-x86_64`; use
-the matching NDK host directory on macOS. Check the test device ABI with
-`adb shell getprop ro.product.cpu.abi`—these commands build for `arm64-v8a`.
-The generated ZIP can be copied to the device and installed through the root
-manager's module installer. Test profile changes on a device where you can
-recover from a bad Wi-Fi configuration.
-
 ### Rust backend
 
 The WebUI calls a Rust `wct-backend` executable for profile application,
