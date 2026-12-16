@@ -83,7 +83,20 @@ Your saved profile (`perf`/`balanced`/`custom`/`stock`) is preserved automatical
 ### Build a dev test ZIP (Linux host, arm64 Android device)
 
 Install Rust and the Android NDK first. Set `ANDROID_NDK_HOME` to your installed
-NDK directory, then run these commands from the project root:
+NDK directory, then run the commands for your shell from the project root.
+
+Fish:
+
+```fish
+set -x ANDROID_NDK_HOME "$ANDROID_HOME/ndk/<ndk-version>"
+set -x ANDROID_API_LEVEL 24
+set -x NDK_BIN "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+
+rustup target add aarch64-linux-android
+set -x CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER "$NDK_BIN/aarch64-linux-android$ANDROID_API_LEVEL-clang"
+```
+
+Bash or Zsh:
 
 ```sh
 export ANDROID_NDK_HOME="$HOME/Android/Sdk/ndk/<ndk-version>"
@@ -92,6 +105,12 @@ export NDK_BIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
 
 rustup target add aarch64-linux-android
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDK_BIN/aarch64-linux-android${ANDROID_API_LEVEL}-clang"
+```
+
+In either shell, confirm that the linker path exists, then run:
+
+```sh
+test -x "$CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER"
 
 # Run the host-side unit tests, then build the Android executable.
 cargo test --manifest-path rust/Cargo.toml
@@ -107,6 +126,12 @@ zip -r WiFi-Config-Tuner.zip . -x ".git/*" ".gitignore" "README.md" "LICENSE" "s
 # Confirm the Rust executable was packaged.
 unzip -l WiFi-Config-Tuner.zip | grep 'wct-backend'
 ```
+
+In Fish, the linker assignment deliberately uses `$ANDROID_API_LEVEL` directly;
+do not use Bash's `${ANDROID_API_LEVEL}` syntax or pass `-clang` as an option to
+`string join`. If the `test -x` check fails, verify `ANDROID_NDK_HOME`, the NDK
+host directory (`linux-x86_64` on Linux), and that the NDK contains
+`aarch64-linux-android24-clang` under `toolchains/llvm/prebuilt/<host>/bin`.
 
 For an x86_64 Linux host, the NDK toolchain directory is `linux-x86_64`; use
 the matching NDK host directory on macOS. Check the test device ABI with
