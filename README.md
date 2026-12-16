@@ -82,13 +82,15 @@ Your saved profile (`perf`/`balanced`/`custom`/`stock`) is preserved automatical
 
 ### Build a dev test ZIP (Linux host, arm64 Android device)
 
-Install Rust and the Android NDK first. Set `ANDROID_NDK_HOME` to your installed
-NDK directory, then run the commands for your shell from the project root.
+Install Rust and the Android NDK first. These commands find the newest
+versioned NDK directory installed under `ANDROID_HOME/ndk`; run them from the
+project root.
 
 Fish:
 
 ```fish
-set -x ANDROID_NDK_HOME "$ANDROID_HOME/ndk/<ndk-version>"
+set -q ANDROID_HOME; or set -x ANDROID_HOME "$HOME/Android/Sdk"
+set -x ANDROID_NDK_HOME (find "$ANDROID_HOME/ndk" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)
 set -x ANDROID_API_LEVEL 24
 set -x NDK_BIN "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
 
@@ -99,7 +101,8 @@ set -x CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER "$NDK_BIN/aarch64-linux-android
 Bash or Zsh:
 
 ```sh
-export ANDROID_NDK_HOME="$HOME/Android/Sdk/ndk/<ndk-version>"
+export ANDROID_HOME="${ANDROID_HOME:-$HOME/Android/Sdk}"
+export ANDROID_NDK_HOME="$(find "$ANDROID_HOME/ndk" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
 export ANDROID_API_LEVEL=24
 export NDK_BIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
 
@@ -131,7 +134,10 @@ In Fish, the linker assignment deliberately uses `$ANDROID_API_LEVEL` directly;
 do not use Bash's `${ANDROID_API_LEVEL}` syntax or pass `-clang` as an option to
 `string join`. If the `test -x` check fails, verify `ANDROID_NDK_HOME`, the NDK
 host directory (`linux-x86_64` on Linux), and that the NDK contains
-`aarch64-linux-android24-clang` under `toolchains/llvm/prebuilt/<host>/bin`.
+`aarch64-linux-android<API_LEVEL>-clang` under
+`toolchains/llvm/prebuilt/<host>/bin`. Set `ANDROID_HOME` first if your SDK is
+not in the default `$HOME/Android/Sdk` location. To use a different API level,
+change `ANDROID_API_LEVEL` in the shell setup.
 
 For an x86_64 Linux host, the NDK toolchain directory is `linux-x86_64`; use
 the matching NDK host directory on macOS. Check the test device ABI with
