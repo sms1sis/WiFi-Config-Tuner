@@ -83,8 +83,24 @@ Your saved profile (`perf`/`balanced`/`custom`/`stock`) is preserved automatical
 To package the module yourself, run the following command in the project root:
 
 ```sh
-zip -r WiFi-Config-Tuner.zip . -x ".git/*" ".gitignore" "README.md" "LICENSE" "screenshots/*" "changelog.md"
+zip -r WiFi-Config-Tuner.zip . -x ".git/*" ".gitignore" "README.md" "LICENSE" "screenshots/*" "changelog.md" "rust/target/*"
 ```
+
+### Rust migration (development branch)
+
+The backend is being migrated incrementally. The first Rust component implements
+the config patch engine; `backend.sh` uses it when an Android `wct-backend`
+binary is present in the module root and retains the existing shell
+implementation as a fallback.
+
+Run the Rust unit tests on a development machine with:
+
+```sh
+cargo test --manifest-path rust/Cargo.toml
+```
+
+For Android packaging, cross-compile `wct-backend` for the target device and
+place the resulting executable in the module root before creating the ZIP.
 
 ---
 

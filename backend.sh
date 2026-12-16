@@ -294,6 +294,14 @@ apply_patch() {
     [ ! -f "$ap_config_file" ] && return 1
     [ ! -f "$ap_patch_file"  ] && return 1
 
+    # Prefer the Rust implementation when its Android binary is packaged.
+    # Keep the awk implementation below as a compatibility fallback during
+    # the staged migration.
+    if [ -x "$MODDIR/wct-backend" ]; then
+        "$MODDIR/wct-backend" apply-patch "$ap_config_file" "$ap_patch_file"
+        return $?
+    fi
+
     # Unique per-invocation count file (was a fixed /tmp path — a race risk
     # if apply_mode were ever triggered twice concurrently, e.g. a double-tap
     # on the WebUI profile button before it disables itself). WCS_STATE_DIR
