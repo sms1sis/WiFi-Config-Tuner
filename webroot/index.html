@@ -1,6 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
+    <meta charset="UTF-8">
     <title>Wi-Fi Config Tuner</title>
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
     <!--
@@ -118,13 +119,17 @@
         .header {
             text-align: center;
             padding: 16px 0 10px;
-            position: relative;
+        }
+
+        .header-meta {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            margin-bottom: 8px;
         }
 
         .version-badge {
-            position: absolute;
-            top: 10px;
-            right: 0;
             font-family: var(--mono);
             font-size: 0.6rem;
             color: var(--cyan);
@@ -134,6 +139,14 @@
             border-radius: 3px;
             padding: 3px 8px;
             line-height: 1;
+        }
+
+        .author-credit {
+            font-family: var(--mono);
+            font-size: 0.6rem;
+            color: var(--text-dim);
+            letter-spacing: 0.5px;
+            white-space: nowrap;
         }
 
         .version-badge::before {
@@ -648,7 +661,9 @@
             text-transform: none;
             font-size: 0.78rem;
         }
-        [data-theme="normal-dark"] .version-badge { font-family: 'Inter', sans-serif; border-radius: 20px; }
+        [data-theme="normal-dark"] .version-badge,
+        [data-theme="normal-dark"] .author-credit { font-family: 'Inter', sans-serif; }
+        [data-theme="normal-dark"] .version-badge { border-radius: 20px; }
         [data-theme="normal-dark"] .status-dot { animation: none; }
         [data-theme="normal-dark"] #reboot-banner { border-radius: 10px; }
         [data-theme="normal-dark"] .banner-btn { border-radius: 8px; font-family: 'Inter', sans-serif; letter-spacing: 0; }
@@ -723,6 +738,7 @@
             font-family: 'Inter', sans-serif;
             border-radius: 20px;
         }
+        [data-theme="normal"] .author-credit { font-family: 'Inter', sans-serif; }
         [data-theme="normal"] .status-dot { animation: none; }
 
         /* Normal theme: reboot banner */
@@ -1356,9 +1372,12 @@
 
       <!-- Header -->
       <div class="header">
+        <div class="header-meta">
+          <span class="version-badge" id="version-badge">—</span>
+          <span class="author-credit">By sms1sis</span>
+        </div>
         <div class="header-title">WI-FI TUNER</div>
         <div class="header-sub">Qualcomm Config Tuner // Universal Root</div>
-        <span class="version-badge" id="version-badge">—</span>
       </div>
 
       <!-- Status -->
@@ -2016,30 +2035,28 @@ class App {
         if (!r) { this.log('[DRV] NO RESPONSE', 'error'); return; }
 
         // Chip identity — most useful, show first
-        this.log(`[CHIP] name         : ${r.chip_name}`,       r.chip_name && r.chip_name !== 'unknown' ? 'success' : 'warning');
-        this.log(`[CHIP] pci id       : ${r.chip_pci_id}`,     'info');
-        this.log(`[CHIP] sdio id      : ${r.chip_sdio_id}`,    'info');
-        this.log(`[CHIP] dt compat    : ${r.chip_dt_compat}`,  'info');
-        this.log(`[CHIP] fw version   : ${r.fw_version}`,      'info');
-        this.log(`[CHIP] bdf file     : ${r.bdf_file}`,        r.bdf_file && r.bdf_file !== 'unknown' ? 'success' : 'info');
-        this.log(`[CHIP] wcss addr    : ${r.wcss_addr}`,       'info');
-        this.log(`[CHIP] hw uevent    : ${r.hw_uevent}`,       'info');
-
-        // SoC identity
-        this.log(`[SOC]  id           : ${r.soc_id}`,          'info');
-        this.log(`[SOC]  machine      : ${r.soc_machine}`,     r.soc_machine && r.soc_machine !== 'unknown' ? 'success' : 'info');
-        this.log(`[SOC]  family       : ${r.soc_family}`,      'info');
-
-        // Driver detection evidence
-        this.log(`[DRV] name          : ${r.driver_name}`,     'info');
-        this.log(`[DRV] type          : ${r.driver_type}`,     r.driver_type === 'unknown' ? 'warning' : 'info');
-        this.log(`[DRV] subsystem     : ${r.subsystem}`,       'info');
-        this.log(`[DRV] kconf WLAN    : ${r.kconf_wlan}`,      'info');
-        this.log(`[DRV] kconf driver  : ${r.kconf_driver}`,    'info');
-        this.log(`[DRV] sys/mod sects : ${r.sys_module_sections}`, 'info');
-        this.log(`[DRV] proc/modules  : ${r.proc_modules_entry}`,  'info');
-        this.log(`[DRV] /module link  : ${r.module_symlink}`,  'info');
-        this.log(`[DRV] lsmod empty   : ${r.lsmod_empty}`,     'info');
+        this.logBatch([
+            [`[CHIP] name         : ${r.chip_name}`, r.chip_name && r.chip_name !== 'unknown' ? 'success' : 'warning'],
+            [`[CHIP] pci id       : ${r.chip_pci_id}`, 'info'],
+            [`[CHIP] sdio id      : ${r.chip_sdio_id}`, 'info'],
+            [`[CHIP] dt compat    : ${r.chip_dt_compat}`, 'info'],
+            [`[CHIP] fw version   : ${r.fw_version}`, 'info'],
+            [`[CHIP] bdf file     : ${r.bdf_file}`, r.bdf_file && r.bdf_file !== 'unknown' ? 'success' : 'info'],
+            [`[CHIP] wcss addr    : ${r.wcss_addr}`, 'info'],
+            [`[CHIP] hw uevent    : ${r.hw_uevent}`, 'info'],
+            [`[SOC]  id           : ${r.soc_id}`, 'info'],
+            [`[SOC]  machine      : ${r.soc_machine}`, r.soc_machine && r.soc_machine !== 'unknown' ? 'success' : 'info'],
+            [`[SOC]  family       : ${r.soc_family}`, 'info'],
+            [`[DRV] name          : ${r.driver_name}`, 'info'],
+            [`[DRV] type          : ${r.driver_type}`, r.driver_type === 'unknown' ? 'warning' : 'info'],
+            [`[DRV] subsystem     : ${r.subsystem}`, 'info'],
+            [`[DRV] kconf WLAN    : ${r.kconf_wlan}`, 'info'],
+            [`[DRV] kconf driver  : ${r.kconf_driver}`, 'info'],
+            [`[DRV] sys/mod sects : ${r.sys_module_sections}`, 'info'],
+            [`[DRV] proc/modules  : ${r.proc_modules_entry}`, 'info'],
+            [`[DRV] /module link  : ${r.module_symlink}`, 'info'],
+            [`[DRV] lsmod empty   : ${r.lsmod_empty}`, 'info']
+        ]);
     }
 
     // Patch
@@ -2195,14 +2212,22 @@ class App {
 
     // Log
     log(msg, type = 'info') {
+        this.logBatch([[msg, type]]);
+    }
+
+    logBatch(entries) {
         const now = new Date();
         const ts  = [now.getHours(), now.getMinutes(), now.getSeconds()].map(n => String(n).padStart(2,'0')).join(':');
-        const el  = document.createElement('span');
-        el.className = 'log-line';
-        el.innerHTML = `<span class="log-ts">[${ts}]</span><span class="log-${type}">${escHtml(msg)}</span>`;
-        this.$log.appendChild(el);
         // Scroll to bottom only when already near the bottom (user may be reading)
         const nearBottom = this.$log.scrollHeight - this.$log.scrollTop - this.$log.clientHeight < 40;
+        const fragment = document.createDocumentFragment();
+        entries.forEach(([msg, type = 'info']) => {
+            const el = document.createElement('span');
+            el.className = 'log-line';
+            el.innerHTML = `<span class="log-ts">[${ts}]</span><span class="log-${type}">${escHtml(msg)}</span>`;
+            fragment.appendChild(el);
+        });
+        this.$log.appendChild(fragment);
         if (nearBottom) this.$log.scrollTop = this.$log.scrollHeight;
     }
 
@@ -2796,14 +2821,16 @@ class App {
             const bytes = Uint8Array.from(atob(r.content), c => c.charCodeAt(0));
             text = new TextDecoder().decode(bytes);
         } catch { text = r.content; }
-        text.split('\n').forEach(line => {
-            if (!line.trim()) return;
-            const t = line.startsWith('===') ? 'system'
-                    : line.includes('FOUND')  ? 'success'
+        const entries = text.split('\n')
+            .filter(line => line.trim())
+            .map(line => [
+                line,
+                line.startsWith('===') ? 'system'
+                    : line.includes('FOUND') ? 'success'
                     : line.includes('absent') || line.includes('not found') || line.includes('not available') ? 'warning'
-                    : 'info';
-            this.log(line, t);
-        });
+                    : 'info'
+            ]);
+        this.logBatch(entries);
     }
 }
 
