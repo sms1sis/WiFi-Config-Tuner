@@ -171,10 +171,12 @@ recover from a bad Wi-Fi configuration.
 
 ### Rust migration (development branch)
 
-The backend is being migrated incrementally. The first Rust component implements
-the config patch engine; `backend.sh` uses it when an Android `wct-backend`
-binary is present in the module root and retains the existing shell
-implementation as a fallback.
+The WebUI and boot/install hooks continue to use the root manager's supported
+HTML WebView and shell entry points. `backend.sh` is now only a compatibility
+launcher; all runtime backend actions are implemented by `wct-backend` in Rust:
+profile application, config editing and restore, snapshots, driver detection
+and reload, stats, custom profiles, and diagnostics. The binary is required in
+the module root; there is no shell/awk backend fallback.
 
 Run the Rust unit tests on a development machine with:
 
@@ -183,8 +185,8 @@ cargo test --manifest-path rust/Cargo.toml
 ```
 
 The build commands above cross-compile `wct-backend` and place it in the module
-root before creating the test ZIP. If you package without that binary, the
-existing shell/awk patch engine remains active.
+root before creating the test ZIP. Install/boot scripts remain thin shell
+integration points because root managers invoke those hooks directly.
 
 ---
 
@@ -240,7 +242,7 @@ patches/soc/<ro.board.platform>/        ← 2nd — SoC platform family
 patches/generic_qcom/                   ← 3rd — safe fallback for any Qualcomm device
 ```
 
-The resolved path is written to `patch_dir.txt` at install time so the backend never repeats `getprop` lookups at runtime. The device-alias map itself lives in `device_aliases.txt` (a plain `codename=alias` text file), shared by both `customize.sh` (install time) and `backend.sh` (runtime sideload fallback) — add a new alias in one place and both pick it up.
+The Rust installer action resolves and writes the selected path to `patch_dir.txt` and `patch_source.txt`, so the runtime backend does not repeat `getprop` lookups. The device-alias map lives in `device_aliases.txt` and is shared by install-time and runtime Rust resolution.
 
 ### Included Patch Profiles
 
@@ -339,15 +341,19 @@ Detection uses seven layered checks in order (blocklist for platform-glue driver
 
 ```
 WiFi-Config-Tuner/
-├── backend.sh              ← All backend logic (driver detect, patch apply, stats, reload)
-├── customize.sh            ← Install-time: device detect, patch resolution, config import
+├── backend.sh              ← Thin compatibility launcher for the Rust CLI
+├── wct-backend             ← Rust runtime backend (included in built module ZIP)
+├── customize.sh            ← Root-manager installer hook; delegates setup to Rust
 ├── service.sh              ← Re-applies the saved profile on every boot
 ├── module.prop              ← Module metadata
 ├── update.json              ← OTA update descriptor
 ├── chip_map.tsv             ← SoC ID → Wi-Fi chip name lookup table (contributor-editable data file)
-├── device_aliases.txt       ← Device codename → alias map, shared by customize.sh and backend.sh
+├── device_aliases.txt       ← Device codename → alias map, shared by install and runtime Rust resolution
 ├── webroot/
 │   └── index.html          ← Full WebUI (single-file, no external dependencies at runtime)
+├── rust/
+│   ├── Cargo.toml          ← Rust CLI crate
+│   └── src/                ← Backend action implementation
 └── patches/
     ├── README.md           ← Contributor guide for patch files
     ├── devices/
@@ -373,19 +379,19 @@ WiFi-Config-Tuner/
 
 ## How It Works (Technical)
 
-1. **Install (`customize.sh`)** — Reads `ro.product.device` and `ro.board.platform`, resolves the best patch directory (via `device_aliases.txt` for aliased hardware), writes `patch_dir.txt` and `patch_source.txt`, then copies the stock `WCNSS_qcom_cfg.ini` into the module overlay tree so the root solution can mount it systemlessly.
+1. **Install (`customize.sh` + Rust `prepare_install`)** — The installer hook delegates device detection, patch resolution, and stock-config import to Rust. Rust writes `patch_dir.txt`, `patch_source.txt`, and `config_rel_path.txt`; the shell hook handles manager UI and the optional volume-button prompt.
 
-2. **Mode Apply (`backend.sh apply_mode`)** — Restores the `.bak` backup first (clean slate), then reads the selected `.patch` file and rewrites the config in a single `awk` pass — updating existing `KEY=VALUE` lines in place and appending any new keys before the `END` marker. Writes the new mode to `mode_status.txt`. A snapshot of the pre-change config is saved automatically first (see below) whenever the mode is actually changing.
+2. **Runtime Actions (`backend.sh` → `wct-backend`)** — The WebUI and boot hook keep calling `backend.sh` with the established action names. It forwards those calls to the Rust CLI, which implements profile apply, config editing, snapshots, driver detection/reload, stats, custom profiles, and diagnostics with the same JSON response contract.
 
-3. **Custom Profile Apply (`backend.sh apply_custom`)** — Takes a base64-encoded `KEY=VALUE` patch built by the WebUI from only the parameters the user enabled, snapshots the current config, writes the patch to the persistent `/data/adb/wcs/custom.patch`, then applies it through the same `awk` engine as step 2. Unmentioned keys are untouched.
+3. **Mode and Custom Apply** — Rust applies `KEY=VALUE` patches, updates active or commented keys in place, inserts missing keys before `END` (or appends them), and records the selected mode. Custom patches contain only the parameters enabled in the WebUI; other config keys remain untouched.
 
-4. **Snapshot History (`backend.sh snapshot_*`)** — `snapshot_create`/`snapshot_list`/`snapshot_restore`/`snapshot_delete` manage timestamped copies of the config under `/data/adb/wcs/snapshots/`, tracked in an append-only TSV manifest. Capped at 20 entries, oldest pruned first. `snapshot_restore` always snapshots the current state before overwriting it.
+4. **Snapshot History** — Rust manages timestamped copies under `/data/adb/wcs/snapshots/`, tracked in a TSV manifest, capped at 20 entries. Restore first snapshots the current state.
 
-5. **Driver Reload (`backend.sh soft_reset`)** — For modular drivers: disables Wi-Fi via `svc`, unbinds the device from its driver via sysfs, rebinds it, re-enables Wi-Fi. For built-in drivers: skips reload and instructs the WebUI to show the reboot banner.
+5. **Driver Reload** — Rust detects driver type and, for modular drivers, disables Wi-Fi via `svc`, unbinds/rebinds through sysfs, and re-enables Wi-Fi. Built-in drivers are not reloaded; the WebUI is told a reboot is required.
 
-6. **Boot (`service.sh`)** — Re-applies the saved profile (`perf`/`balanced`/`custom`) on every boot, since a module update/reflash resets the overlay to the stock config.
+6. **Boot (`service.sh`)** — The root-manager boot hook invokes the Rust backend to re-apply the saved `perf`, `balanced`, or `custom` profile.
 
-7. **WebUI** — Pure HTML/JS served by your root manager's built-in web server. Calls `backend.sh` via `window.ksu.exec()` (the standard WebUI exec API implemented across root solutions). All log output is timestamped and colour-coded by type (info / success / warning / error / builtin).
+7. **WebUI** — HTML/JS remains in the manager's WebView and calls `backend.sh` through `window.ksu.exec()`. The root-manager bridge and UI presentation stay unchanged; backend actions are Rust.
 
 ---
 
