@@ -1,0 +1,12 @@
+# Snapdragon 6225/SDM680 (sm6225) — Performance Profile
+
+gEnableBmps=0
+gEnableImps=0
+gDataInactivityTimeout=0
+TxPower2g=16
+TxPower5g=16
+gChannelBondingMode24GHz=1
+gChannelBondingMode5GHz=1
+gRoamScanOffloadEnabled=0
+gEnableRoamDelayStats=0
+gEnableAMPDUPS=1

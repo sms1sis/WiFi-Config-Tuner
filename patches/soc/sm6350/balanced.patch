@@ -1,0 +1,11 @@
+# Snapdragon 6350 (sm6350) — Balanced Profile
+
+gEnableBmps=1
+gEnableImps=1
+gDataInactivityTimeout=200
+TxPower2g=14
+TxPower5g=14
+gChannelBondingMode24GHz=1
+gChannelBondingMode5GHz=1
+gRoamScanOffloadEnabled=1
+gEnableRoamDelayStats=1

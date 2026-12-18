@@ -1,0 +1,13 @@
+# Xiaomi/Redmi 10X 5G family (gauguin/gauguinpro) — Performance Profile
+# SoC: Snapdragon 750G/SM7225
+
+gEnableBmps=0
+gEnableImps=0
+gDataInactivityTimeout=0
+TxPower2g=17
+TxPower5g=17
+gChannelBondingMode24GHz=1
+gChannelBondingMode5GHz=1
+gRoamScanOffloadEnabled=0
+gEnableRoamDelayStats=0
+gEnableAMPDUPS=1
