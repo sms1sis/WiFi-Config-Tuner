@@ -51,9 +51,9 @@ jobs:
       - run: node scripts/check-webui.mjs
 
       - name: Install Android NDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4.0.4
         with:
-          ndk-version: 27.2.12479018
+          packages: "platform-tools ndk;27.2.12479018"
 
       - name: Install Rust Android target
         uses: dtolnay/rust-toolchain@stable
