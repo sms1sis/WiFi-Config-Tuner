@@ -160,6 +160,14 @@ Run the Rust unit tests on a development machine with:
 cargo test --manifest-path rust/Cargo.toml
 ```
 
+Check the single-file WebUI JavaScript without a browser:
+
+```sh
+node scripts/check-webui.mjs
+```
+
+CI runs both checks on every push and pull request.
+
 The build commands above cross-compile `wct-backend` and place it in the module
 root before creating the test ZIP. Install/boot scripts remain thin shell
 integration points because root managers invoke those hooks directly.
@@ -189,7 +197,7 @@ The Tools page keeps a rolling history of your `WCNSS_qcom_cfg.ini`, so tuning i
 - **Automatic checkpoints** — a snapshot is saved before every real mode change (Perf/Balanced/Stock) and before every Custom Profile apply.
 - **Manual checkpoints** — tap **Save** with an optional label before hand-editing the raw config.
 - Each entry shows its mode, a relative timestamp, and size; **Restore** and **Delete** are one tap each.
-- Restoring a snapshot first saves a safety snapshot of the state you're restoring *from* — a rollback is always itself undoable.
+- Restoring a snapshot restores the config, the active mode, and the saved Custom Profile together. It first saves a safety snapshot of the state you're restoring *from* — a rollback is always itself undoable.
 - History is capped at **20 entries**; the oldest is pruned automatically once the cap is hit.
 - Stored in `/data/adb/wcs/snapshots/`, outside the module directory, so it survives module updates and reflashes.
 
@@ -327,6 +335,8 @@ WiFi-Config-Tuner/
 ├── device_aliases.txt       ← Device codename → alias map, shared by install and runtime Rust resolution
 ├── webroot/
 │   └── index.html          ← Full WebUI (single-file, no external dependencies at runtime)
+├── scripts/
+│   └── check-webui.mjs     ← Browser-free WebUI JavaScript syntax check
 ├── rust/
 │   ├── Cargo.toml          ← Rust CLI crate
 │   └── src/                ← Backend action implementation

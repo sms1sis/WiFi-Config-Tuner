@@ -1,3 +1,22 @@
+## Unreleased
+
+### Reliability
+- **Snapshot rollback now restores the full profile state.** Restoring a snapshot also restores its active mode and saved Custom Profile, so the dashboard badge and the next boot agree with the rolled-back config.
+- **Fixed restoring the oldest snapshot at the 20-entry limit.** The selected snapshot is read before the safety snapshot is created, so pruning the oldest entry can no longer delete the snapshot currently being restored.
+- **Atomic writes preserve existing file permissions.** Replacing the Wi-Fi config or `module.prop` no longer risks a restrictive temp-file mode making the config unreadable after reboot.
+- **Restoring the stock backup switches the saved mode to Stock as well**, takes a safety snapshot first, updates the module card, and reloads a modular driver.
+
+### WebUI
+- **Backend error messages are no longer lost.** The root-manager bridge keeps the backend's structured JSON error from stdout on non-zero exits instead of replacing it with empty stderr, and safely JSON-encodes bridge exceptions.
+- Snapshot actions show their status on the Tools page, and snapshot labels are no longer interpolated into an inline JavaScript handler (fixes labels containing HTML entities/quotes).
+- Replace All now treats replacement text literally (`$&`, `$1`, etc. are not expanded), snapshots reload the active mode after restore, and reboot commands only report success when the command succeeded.
+- Large raw configs are base64-encoded in chunks, avoiding the argument-count limit of `String.fromCharCode(...bytes)`.
+
+### Tooling
+- Added a CI workflow that runs the Rust tests and a standalone WebUI JavaScript syntax check on every push and pull request.
+
+---
+
 ## v7.2.2 — Rust Backend Migration
 
 ### Rust Backend

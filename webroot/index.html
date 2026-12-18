@@ -1550,6 +1550,7 @@
           <div class="snapshot-list" id="snapshot-list">
             <div class="snapshot-empty" id="snapshot-empty">No snapshots yet — save one before making changes.</div>
           </div>
+          <div class="config-status" id="snapshot-status" style="padding:0 14px"></div>
         </div>
       </div>
 
@@ -1836,10 +1837,21 @@ class KsuBridge {
         if (!this.hasKsu) { console.log('Mock:', cmd); return '{"status":"error","message":"Root manager API not detected"}'; }
         try {
             const r = await window.ksu.exec(cmd);
-            if (typeof r === 'object' && r.errno !== undefined)
-                return r.errno === 0 ? r.stdout : `{"status":"error","message":"errno ${r.errno}: ${r.stderr}"}`;
-            return r || '';
-        } catch(e) { return `{"status":"error","message":"${e.message}"}`; }
+            if (r && typeof r === 'object' && r.errno !== undefined) {
+                // The backend reports handled failures as JSON on stdout and
+                // exits non-zero. Keep that structured message instead of
+                // replacing it with an empty stderr string.
+                if (typeof r.stdout === 'string' && r.stdout.trim()) return r.stdout;
+                if (r.errno === 0) return '';
+                const message = (typeof r.stderr === 'string' && r.stderr.trim())
+                    || `command failed (errno ${r.errno})`;
+                return JSON.stringify({ status: 'error', message });
+            }
+            if (typeof r === 'string') return r;
+            return r == null ? '' : JSON.stringify(r);
+        } catch(e) {
+            return JSON.stringify({ status: 'error', message: String(e?.message || e) });
+        }
     }
     async runAction(action, arg) {
         const safe = arg !== undefined ? String(arg).replace(/'/g,"'\\''") : '';
@@ -1883,6 +1895,15 @@ function parseJson(raw) {
 
 function escHtml(s) {
     return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+
+function bytesToBase64(bytes) {
+    let binary = '';
+    const chunkSize = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunkSize) {
+        binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+    }
+    return btoa(binary);
 }
 
 function patchLabel(src) {
@@ -2203,11 +2224,15 @@ class App {
         this.$banner.classList.add('visible');
     }
 
-    requestReboot() {
+    async requestReboot() {
         this.log('[SYS] REBOOT REQUESTED…', 'warning');
-        this.ksu.exec('reboot')
-            .then(() => this.log('[SYS] REBOOT CMD SENT', 'warning'))
-            .catch(() => this.log('[SYS] REBOOT FAILED — reboot manually', 'error'));
+        const raw = await this.ksu.exec('reboot');
+        const r = parseJson(raw);
+        if (r && r.status === 'error') {
+            this.log(`[SYS] REBOOT FAILED — ${r.message || 'reboot command failed'}`, 'error');
+        } else {
+            this.log('[SYS] REBOOT CMD SENT', 'warning');
+        }
     }
 
     // Log
@@ -2475,7 +2500,9 @@ class App {
         if (!q || !this._searchMatches?.length) return;
         const count = this._searchMatches.length;
         const regex = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
-        editor.value = editor.value.replace(regex, r);
+        // Use a function so replacement text is literal ($&, $1, etc. must not
+        // be interpreted as regex substitution patterns).
+        editor.value = editor.value.replace(regex, () => r);
         this.searchUpdate();
         const status = document.getElementById('config-status');
         status.style.color = 'var(--green)';
@@ -2496,6 +2523,7 @@ class App {
             } catch (e) {
                 editor.value = r.content;
             }
+            if (document.getElementById('search-input').value) this.searchUpdate();
             status.style.color = 'var(--green)';
             status.textContent = `Loaded ${r.lines} lines from ${r.path}`;
             this.log(`[CFG] Config loaded — ${r.lines} lines`, 'info');
@@ -2514,7 +2542,7 @@ class App {
         status.textContent = 'Saving…';
         // Encode as base64 to avoid shell escaping issues with special characters
         const encoded = new TextEncoder().encode(content);
-        const b64 = btoa(String.fromCharCode(...encoded));
+        const b64 = bytesToBase64(encoded);
         const r = parseJson(await this.ksu.runAction('write_config', b64));
         if (r && r.status === 'success') {
             status.style.color = 'var(--green)';
@@ -2539,10 +2567,18 @@ class App {
         status.textContent = 'Restoring backup…';
         const r = parseJson(await this.ksu.runAction('restore_backup'));
         if (r && r.status === 'success') {
-            status.style.color = 'var(--green)';
-            status.textContent = 'Backup restored. Reload to see changes.';
-            this.log('[CFG] Stock backup restored', 'success');
+            this.log('[CFG] Stock backup restored — active mode set to Stock', 'success');
             await this.loadConfig();
+            status.style.color = 'var(--green)';
+            status.textContent = 'Stock backup restored — active mode set to Stock.';
+            await this.checkMode();
+            await this.refreshSnapshots();
+            if (this.driverType === 'modular') {
+                this.log('[DRV] Triggering driver reload…', 'info');
+                setTimeout(() => this.softReset(true), 400);
+            } else if (this.driverType === 'builtin') {
+                this.showRebootBanner();
+            }
         } else {
             status.style.color = 'var(--red)';
             status.textContent = r?.message || 'Restore failed';
@@ -2551,22 +2587,25 @@ class App {
 
     // ---- Snapshot History ----
 
+    setSnapshotStatus(text, color) {
+        const status = document.getElementById('snapshot-status');
+        if (!status) return;
+        status.style.color = color;
+        status.textContent = text;
+    }
+
     async createSnapshot() {
         const input = document.getElementById('snapshot-label-input');
         const label = input.value.trim();
-        const status = document.getElementById('config-status');
-        status.style.color = 'var(--cyan)';
-        status.textContent = 'Saving snapshot…';
+        this.setSnapshotStatus('Saving snapshot…', 'var(--cyan)');
         const r = parseJson(await this.ksu.runAction('snapshot_create', label));
         if (r && r.status === 'success') {
             input.value = '';
-            status.style.color = 'var(--green)';
-            status.textContent = 'Snapshot saved.';
+            this.setSnapshotStatus('Snapshot saved.', 'var(--green)');
             this.log(`[SNAP] Saved "${label || 'Snapshot'}"`, 'success');
             await this.refreshSnapshots();
         } else {
-            status.style.color = 'var(--red)';
-            status.textContent = r?.message || 'Snapshot failed';
+            this.setSnapshotStatus(r?.message || 'Snapshot failed', 'var(--red)');
             this.log(`[SNAP] Save failed: ${r?.message}`, 'error');
         }
     }
@@ -2600,7 +2639,7 @@ class App {
                         <button class="restore" title="Restore" onclick="app.restoreSnapshot('${s.id}')">
                             <svg viewBox="0 0 24 24" fill="currentColor"><path d="M13 3a9 9 0 0 0-9 9H1l3.89 3.89.07.14L9 12H6a7 7 0 0 1 7-7 7 7 0 0 1 7 7 7 7 0 0 1-7 7c-1.93 0-3.68-.79-4.94-2.06l-1.42 1.42A8.954 8.954 0 0 0 13 21a9 9 0 0 0 9-9 9 9 0 0 0-9-9z"/></svg>
                         </button>
-                        <button class="delete" title="Delete" onclick="app.deleteSnapshot('${s.id}', this, ${JSON.stringify(s.label).replace(/"/g, '&quot;')})">
+                        <button class="delete" title="Delete" onclick="app.deleteSnapshot('${s.id}', this)">
                             <svg viewBox="0 0 24 24" fill="currentColor"><path d="M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z"/></svg>
                         </button>
                     </div>
@@ -2620,16 +2659,14 @@ class App {
     }
 
     async restoreSnapshot(id) {
-        const status = document.getElementById('config-status');
-        status.style.color = 'var(--cyan)';
-        status.textContent = 'Restoring snapshot…';
+        this.setSnapshotStatus('Restoring snapshot…', 'var(--cyan)');
         this.log(`[SNAP] Restoring ${id}…`, 'info');
         const r = parseJson(await this.ksu.runAction('snapshot_restore', id));
         if (r && r.status === 'success') {
-            status.style.color = 'var(--green)';
-            status.textContent = 'Snapshot restored.';
-            this.log('[SNAP] Restored — a safety snapshot of the previous state was saved', 'success');
-            await this.loadConfig();
+            this.setSnapshotStatus('Snapshot restored — active mode synced.', 'var(--green)');
+            this.log(`[SNAP] Restored${r.mode ? ` (mode: ${r.mode})` : ''} — a safety snapshot of the previous state was saved`, 'success');
+            await this.checkMode();
+            if (this.configLoaded) await this.loadConfig();
             await this.refreshSnapshots();
             if (this.driverType === 'modular') {
                 this.log('[DRV] Triggering driver reload…', 'info');
@@ -2638,13 +2675,13 @@ class App {
                 this.showRebootBanner();
             }
         } else {
-            status.style.color = 'var(--red)';
-            status.textContent = r?.message || 'Restore failed';
+            this.setSnapshotStatus(r?.message || 'Restore failed', 'var(--red)');
             this.log(`[SNAP] Restore failed: ${r?.message}`, 'error');
         }
     }
 
-    async deleteSnapshot(id, btn, label) {
+    async deleteSnapshot(id, btn) {
+        const label = btn?.closest('.snapshot-row')?.querySelector('.snapshot-label')?.textContent;
         const ok = await this.confirmAction({
             title: 'Delete snapshot?',
             message: `<b>${escHtml(label || id)}</b> will be permanently removed. This can't be undone.`,
@@ -2652,11 +2689,13 @@ class App {
         });
         if (!ok) return;
 
-        btn.disabled = true;
+        if (btn) btn.disabled = true;
         const r = parseJson(await this.ksu.runAction('snapshot_delete', id));
         if (r && r.status === 'success') {
+            this.setSnapshotStatus('Snapshot deleted.', 'var(--green)');
             this.log('[SNAP] Snapshot deleted', 'info');
         } else {
+            this.setSnapshotStatus(r?.message || 'Delete failed', 'var(--red)');
             this.log(`[SNAP] Delete failed: ${r?.message}`, 'error');
         }
         await this.refreshSnapshots();
@@ -2784,7 +2823,7 @@ class App {
         this.log(`[CUSTOM] Applying ${paramCount} parameter(s)…`, 'info');
 
         try {
-            const b64 = btoa(String.fromCharCode(...new TextEncoder().encode(text)));
+            const b64 = bytesToBase64(new TextEncoder().encode(text));
             const r = parseJson(await this.ksu.runAction('apply_custom', b64));
             if (r && r.status === 'success') {
                 status.style.color = 'var(--green)';

@@ -103,6 +103,10 @@ impl App {
         self.snapshot_dir().join("manifest.tsv")
     }
 
+    fn snapshot_custom_path(&self, id: &str) -> PathBuf {
+        self.snapshot_dir().join(format!("{id}.custom"))
+    }
+
     fn custom_patch_file(&self) -> PathBuf {
         self.state_dir.join("custom.patch")
     }
@@ -386,7 +390,11 @@ impl App {
                 .unwrap_or(0)
         };
         let device = getprop("ro.product.device");
-        let soc = first_nonempty([getprop("ro.board.platform"), getprop("ro.hardware")]);
+        let soc = first_nonempty([
+            getprop("ro.board.platform"),
+            getprop("ro.hardware"),
+            getprop("ro.soc.model"),
+        ]);
         Ok(format!(
             "{{\"status\":\"success\",\"device\":{},\"soc\":{},\"patch_source\":{},\"perf_params\":{},\"balanced_params\":{}}}",
             json_string(if device.is_empty() { "unknown" } else { &device }),
@@ -669,9 +677,18 @@ impl App {
                 "No backup found. Apply a profile first to create one.",
             ));
         }
+        let previous = self.saved_mode();
+        if previous != "stock" {
+            let _ = self.create_snapshot("auto: before restore backup", &previous, &config);
+        }
         fs::copy(backup, config)?;
         sync_filesystems();
-        Ok(json_status("success", "Stock backup restored."))
+        atomic_write(&self.mode_file(), b"stock\n")?;
+        self.sync_description()?;
+        Ok(
+            "{\"status\":\"success\",\"message\":\"Stock backup restored.\",\"mode\":\"stock\"}"
+                .to_owned(),
+        )
     }
 
     fn apply_mode(&self, mode: &str) -> io::Result<String> {
@@ -763,6 +780,10 @@ impl App {
         );
         fs::copy(config, self.snapshot_dir().join(format!("{id}.ini")))?;
         let size = fs::metadata(self.snapshot_dir().join(format!("{id}.ini")))?.len();
+        let custom_patch = self.custom_patch_file();
+        if custom_patch.is_file() {
+            fs::copy(custom_patch, self.snapshot_custom_path(&id))?;
+        }
         let clean_label =
             sanitize_manifest_field(if label.is_empty() { "Snapshot" } else { label });
         let clean_mode = sanitize_manifest_field(if mode.is_empty() { "stock" } else { mode });
@@ -810,6 +831,7 @@ impl App {
         let remove_count = records.len() - SNAPSHOT_LIMIT;
         for record in &records[..remove_count] {
             let _ = fs::remove_file(self.snapshot_dir().join(format!("{}.ini", record.id)));
+            let _ = fs::remove_file(self.snapshot_custom_path(&record.id));
         }
         let kept = &records[remove_count..];
         let manifest = kept
@@ -867,12 +889,33 @@ impl App {
         let Some(config) = self.resolve_config() else {
             return Ok(json_error("Config file not found."));
         };
+        // Read the selected snapshot before taking the safety snapshot: creating
+        // it can prune the oldest record, which may be this very snapshot.
+        let restore_content = fs::read(&source)?;
+        let restore_custom = fs::read(self.snapshot_custom_path(id)).ok();
+        let record = self
+            .snapshot_records()?
+            .into_iter()
+            .find(|record| record.id == id);
         self.create_snapshot("auto: before restore", &self.saved_mode(), &config)?;
-        fs::copy(source, &config)?;
+        atomic_write(&config, &restore_content)?;
+        if let Some(custom) = restore_custom {
+            atomic_write(&self.custom_patch_file(), &custom)?;
+        }
+        if let Some(record) = record {
+            let mode = if ["perf", "balanced", "custom", "stock"].contains(&record.mode.as_str()) {
+                record.mode
+            } else {
+                "stock".to_owned()
+            };
+            atomic_write(&self.mode_file(), format!("{mode}\n").as_bytes())?;
+            self.sync_description()?;
+        }
         sync_filesystems();
         Ok(format!(
-            "{{\"status\":\"success\",\"message\":\"Snapshot restored.\",\"driver_type\":{}}}",
-            json_string(&self.driver_type())
+            "{{\"status\":\"success\",\"message\":\"Snapshot restored.\",\"driver_type\":{},\"mode\":{}}}",
+            json_string(&self.driver_type()),
+            json_string(&self.saved_mode())
         ))
     }
 
@@ -905,6 +948,11 @@ impl App {
         };
         atomic_write(&self.snapshot_manifest(), &manifest)?;
         match fs::remove_file(self.snapshot_dir().join(format!("{id}.ini"))) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        match fs::remove_file(self.snapshot_custom_path(id)) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
@@ -1296,6 +1344,12 @@ fn append_unapplied(
 fn atomic_write(path: &Path, data: &[u8]) -> io::Result<()> {
     let parent = path.parent().unwrap_or(Path::new("."));
     fs::create_dir_all(parent)?;
+    // Preserve the existing mode: replacing a world-readable vendor config
+    // with a file created under a restrictive umask could make Wi-Fi fail to
+    // read its configuration after a reboot.
+    let existing_permissions = fs::metadata(path)
+        .ok()
+        .map(|metadata| metadata.permissions());
     let mut temporary_path = None;
     let mut temporary_file = None;
     for _ in 0..100 {
@@ -1321,6 +1375,9 @@ fn atomic_write(path: &Path, data: &[u8]) -> io::Result<()> {
     let mut file = temporary_file.expect("temporary file and path are assigned together");
     let result = (|| {
         file.write_all(data)?;
+        if let Some(permissions) = existing_permissions {
+            file.set_permissions(permissions)?;
+        }
         file.sync_all()?;
         drop(file);
         fs::rename(&temporary_path, path)
@@ -2012,6 +2069,80 @@ mod tests {
     }
 
     #[test]
+    fn snapshot_restore_restores_mode_and_custom_patch() {
+        let tree = TestTree::new();
+        let config = tree.config("key=original\n");
+        let module = tree.root.join("module");
+        let state = tree.root.join("state");
+        fs::create_dir_all(&state).unwrap();
+        fs::write(module.join("module.prop"), "description=Wi-Fi module\n").unwrap();
+        fs::write(state.join("custom.patch"), "custom_key=original\n").unwrap();
+        fs::write(state.join("mode_status.txt"), "custom\n").unwrap();
+
+        let app = tree.app();
+        app.snapshot_create("full").unwrap();
+        let id = app.snapshot_records().unwrap()[0].id.clone();
+        fs::write(&config, "key=changed\n").unwrap();
+        fs::write(state.join("custom.patch"), "custom_key=changed\n").unwrap();
+        fs::write(state.join("mode_status.txt"), "perf\n").unwrap();
+
+        assert!(app
+            .snapshot_restore(&id)
+            .unwrap()
+            .contains("\"status\":\"success\""));
+        assert_eq!(fs::read_to_string(&config).unwrap(), "key=original\n");
+        assert_eq!(
+            fs::read_to_string(state.join("custom.patch")).unwrap(),
+            "custom_key=original\n"
+        );
+        assert_eq!(
+            fs::read_to_string(state.join("mode_status.txt")).unwrap(),
+            "custom\n"
+        );
+        assert!(fs::read_to_string(module.join("module.prop"))
+            .unwrap()
+            .contains("[🛠️ Custom]"));
+    }
+
+    #[test]
+    fn restoring_the_oldest_snapshot_survives_pruning() {
+        let tree = TestTree::new();
+        let config = tree.config("key=0\n");
+        let app = tree.app();
+        for index in 0..SNAPSHOT_LIMIT {
+            fs::write(&config, format!("key={index}\n")).unwrap();
+            app.snapshot_create(&format!("snapshot-{index}")).unwrap();
+        }
+        assert_eq!(app.snapshot_records().unwrap().len(), SNAPSHOT_LIMIT);
+        let id = app.snapshot_records().unwrap()[0].id.clone();
+
+        assert!(app
+            .snapshot_restore(&id)
+            .unwrap()
+            .contains("\"status\":\"success\""));
+        assert_eq!(fs::read_to_string(&config).unwrap(), "key=0\n");
+        assert_eq!(app.snapshot_records().unwrap().len(), SNAPSHOT_LIMIT);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn applying_a_patch_preserves_config_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tree = TestTree::new();
+        let config = tree.config("power=1\nEND\n");
+        fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).unwrap();
+        let patch = tree.root.join("profile.patch");
+        fs::write(&patch, "power=0\n").unwrap();
+
+        apply_patch(&config, &patch).unwrap();
+        assert_eq!(
+            fs::metadata(&config).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+
+    #[test]
     fn profile_apply_creates_backup_snapshot_and_updates_description() {
         let tree = TestTree::new();
         let config = tree.config("power=1\nEND\n");
@@ -2131,5 +2262,35 @@ mod tests {
             .run_action("boot_restore", None)
             .contains("\"status\":\"success\""));
         assert!(fs::read_to_string(config).unwrap().contains("power=0"));
+    }
+
+    #[test]
+    fn restoring_the_backup_switches_to_stock_and_is_snapshotted() {
+        let tree = TestTree::new();
+        let config = tree.config("power=1\nEND\n");
+        let module = tree.root.join("module");
+        fs::create_dir_all(module.join("patches/devices/test")).unwrap();
+        fs::write(module.join("patch_source.txt"), "device:test\n").unwrap();
+        fs::write(
+            module.join("patch_dir.txt"),
+            module
+                .join("patches/devices/test")
+                .to_string_lossy()
+                .as_bytes(),
+        )
+        .unwrap();
+        fs::write(module.join("patches/devices/test/perf.patch"), "power=0\n").unwrap();
+        fs::write(module.join("module.prop"), "description=Wi-Fi module\n").unwrap();
+
+        let app = tree.app();
+        app.apply_mode("perf").unwrap();
+        let snapshots_before = app.snapshot_records().unwrap().len();
+        assert!(app.restore_backup().unwrap().contains("\"mode\":\"stock\""));
+        assert_eq!(fs::read_to_string(&config).unwrap(), "power=1\nEND\n");
+        assert_eq!(
+            fs::read_to_string(tree.root.join("state/mode_status.txt")).unwrap(),
+            "stock\n"
+        );
+        assert_eq!(app.snapshot_records().unwrap().len(), snapshots_before + 1);
     }
 }

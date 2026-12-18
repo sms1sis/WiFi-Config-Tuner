@@ -8,7 +8,7 @@
 #
 # NOTE: SoC ID 394 is intentionally NOT listed here — it is ambiguous between
 # SDM665/Trinket and SD732G/Lagoon and requires disambiguation by machine name.
-# That special case is still handled directly in backend.sh (get_driver_info).
+# That special case is still handled directly in the Rust backend (get_driver_info).
 #
 # WCN3615/WCN3620  - MSM8916/MSM8952/MSM8953 era (SNOC, very old)
 # WCN3680B          - SDM630/660/636 (SNOC)

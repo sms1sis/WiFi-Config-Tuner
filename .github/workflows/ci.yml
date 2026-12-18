@@ -1,0 +1,19 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Rust unit tests
+        run: cargo test --manifest-path rust/Cargo.toml --locked
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: WebUI syntax check
+        run: node scripts/check-webui.mjs
