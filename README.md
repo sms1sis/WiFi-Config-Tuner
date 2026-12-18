@@ -172,6 +172,18 @@ The build commands above cross-compile `wct-backend` and place it in the module
 root before creating the test ZIP. Install/boot scripts remain thin shell
 integration points because root managers invoke those hooks directly.
 
+### Publishing a release
+
+After merging to `main`, run **Actions → Release → Run workflow** on the
+`main` branch and enter the new `major.minor.patch` version without a `v`
+prefix. The workflow increments `versionCode`, updates `module.prop`,
+`update.json`, and the README badge, runs tests, cross-compiles the Android
+backend, and creates a ZIP containing only the module runtime files. It then
+commits the version bump, tags the release, and attaches the ZIP and its
+SHA-256 checksum to the GitHub release. The requested version must be newer
+than the current version; the workflow requires permission to push to `main`
+and create tags/releases.
+
 ---
 
 ## WebUI

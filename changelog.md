@@ -14,6 +14,7 @@
 
 ### Tooling
 - Added a CI workflow that runs the Rust tests and a standalone WebUI JavaScript syntax check on every push and pull request.
+- Added a manual release workflow that bumps module metadata, builds the Android backend, packages only module runtime files, and publishes a tagged GitHub release with a ZIP and SHA-256 checksum.
 
 ---
 
