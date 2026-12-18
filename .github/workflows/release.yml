@@ -1,0 +1,99 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release version without the leading v (for example 7.2.3)
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    env:
+      RELEASE_VERSION: ${{ inputs.version }}
+      ANDROID_API_LEVEL: "24"
+      ANDROID_NDK_VERSION: "27.2.12479018"
+    steps:
+      - name: Check out main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Validate release version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 scripts/update-release-version.py "$RELEASE_VERSION"
+          if git rev-parse --verify --quiet "refs/tags/v$RELEASE_VERSION"; then
+            echo "Tag v$RELEASE_VERSION already exists." >&2
+            exit 1
+          fi
+
+      - name: Run Rust tests
+        uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --manifest-path rust/Cargo.toml --locked
+
+      - name: Check WebUI JavaScript
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: node scripts/check-webui.mjs
+
+      - name: Install Android NDK
+        uses: android-actions/setup-android@v3
+        with:
+          ndk-version: 27.2.12479018
+
+      - name: Install Rust Android target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Configure Android linker
+        run: |
+          linker="$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android${ANDROID_API_LEVEL}-clang"
+          test -x "$linker"
+          echo "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$linker" >> "$GITHUB_ENV"
+
+      - name: Build Android backend
+        run: cargo build --manifest-path rust/Cargo.toml --locked --release --target aarch64-linux-android
+
+      - name: Package module ZIP
+        run: |
+          sh scripts/package-release.sh \
+            rust/target/aarch64-linux-android/release/wct-backend \
+            dist/WiFi-Config-Tuner.zip
+          sha256sum dist/WiFi-Config-Tuner.zip > dist/WiFi-Config-Tuner.zip.sha256
+
+      - name: Commit version bump and tag release
+        run: |
+          tag="v$RELEASE_VERSION"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add module.prop update.json README.md
+          git commit \
+            -m "Release $tag" \
+            -m "Co-authored-by: copilot-swe-agent[bot] <198982749+Copilot@users.noreply.github.com>"
+          git tag -a "$tag" -m "WiFi Config Tuner $tag"
+          git push --atomic origin HEAD:main "refs/tags/$tag"
+
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "v$RELEASE_VERSION" \
+            dist/WiFi-Config-Tuner.zip \
+            dist/WiFi-Config-Tuner.zip.sha256 \
+            --title "WiFi Config Tuner v$RELEASE_VERSION" \
+            --generate-notes
