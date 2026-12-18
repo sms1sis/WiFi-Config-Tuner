@@ -235,11 +235,26 @@ The Rust installer action resolves and writes the selected path to `patch_dir.tx
 | `patches/devices/sweet/` | Redmi Note 10 Pro (sweet) |
 | `patches/devices/mojito/` | Redmi Note 10 / sunny (alias supported) |
 | `patches/devices/ginkgo/` | Redmi Note 8 / willow (alias supported) |
+| `patches/devices/miatoll/` | Redmi 9 / Redmi Note 9 4G family |
+| `patches/devices/gauguin/` | Xiaomi 10X 5G / Redmi Note 9 Pro 5G family |
+| `patches/devices/venus/` | Xiaomi Mi 11 |
+| `patches/devices/cupid/` | Xiaomi 12 |
 | `patches/soc/sm7150/` | Snapdragon 730 / 730G / 732G |
 | `patches/soc/sm6150/` | Snapdragon 675 / 710 / 712 |
 | `patches/soc/sm6125/` | Snapdragon 665 — WCN3980 chipset |
+| `patches/soc/sm7125/` | Snapdragon 7125 / 720G |
+| `patches/soc/sm7225/` | Snapdragon 7225 / 750G |
 | `patches/soc/sm8150/` | Snapdragon 855 / 855+ |
 | `patches/soc/sm8250/` | Snapdragon 865 / 865+ |
+| `patches/soc/sm6225/` | Snapdragon 6225 / SDM680 |
+| `patches/soc/sm6350/` | Snapdragon 6350 |
+| `patches/soc/sm6375/` | Snapdragon 6375 |
+| `patches/soc/sm7325/` | Snapdragon 7325 / 778G-class family |
+| `patches/soc/sm8350/` | Snapdragon 888 family |
+| `patches/soc/sm8450/` | Snapdragon 8 Gen 1 family |
+| `patches/soc/sm8550/` | Snapdragon 8 Gen 2 family |
+| `patches/soc/sm8650/` | Snapdragon 8 Gen 3 family |
+| `patches/soc/sm8750/` | Snapdragon 8 Elite family |
 | `patches/generic_qcom/` | Any Qualcomm device — conservative safe values |
 
 ---

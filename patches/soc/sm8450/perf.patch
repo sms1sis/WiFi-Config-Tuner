@@ -1,0 +1,14 @@
+# Snapdragon 8450/8 Gen 1 family (sm8450) — Performance Profile
+
+gEnableBmps=0
+gEnableImps=0
+gDataInactivityTimeout=0
+TxPower2g=17
+TxPower5g=17
+gChannelBondingMode24GHz=1
+gChannelBondingMode5GHz=1
+gRoamScanOffloadEnabled=0
+gEnableRoamDelayStats=0
+gEnableAMPDUPS=1
+gEnableTDLS=1
+gEnableTDLSImplicitTrigger=1
