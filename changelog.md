@@ -1,4 +1,4 @@
-## Unreleased
+## v7.2.3 - New patches and few fixes
 
 ### Reliability
 - **Snapshot rollback now restores the full profile state.** Restoring a snapshot also restores its active mode and saved Custom Profile, so the dashboard badge and the next boot agree with the rolled-back config.
