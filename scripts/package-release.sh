@@ -1,22 +1,38 @@
 #!/bin/sh
 set -eu
 
-if [ "$#" -ne 2 ]; then
-    echo "usage: package-release.sh <wct-backend> <output-zip>" >&2
+if [ "$#" -ne 3 ]; then
+    echo "usage: package-release.sh <arm64-wct-backend> <armv7-wct-backend> <output-zip>" >&2
     exit 2
 fi
 
-BACKEND=$1
-OUTPUT=$2
+BACKEND_ARM64=$1
+BACKEND_ARM=$2
+OUTPUT=$3
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 TEMP_ROOT=$(mktemp -d)
 trap 'rm -rf "$TEMP_ROOT"' EXIT HUP INT TERM
 STAGE="$TEMP_ROOT/module"
 
-if [ ! -f "$BACKEND" ]; then
-    echo "Android backend binary not found: $BACKEND" >&2
-    exit 1
-fi
+# ELF e_machine (byte at offset 18): 0xb7 = AArch64, 0x28 = ARM. Guards against
+# the two binaries being passed in the wrong order.
+check_elf() {
+    file=$1
+    expected=$2
+    label=$3
+    if [ ! -f "$file" ]; then
+        echo "Android backend binary not found: $file" >&2
+        exit 1
+    fi
+    magic=$(od -An -tx1 -N4 "$file" | tr -d ' \n')
+    machine=$(od -An -tx1 -j18 -N1 "$file" | tr -d ' \n')
+    if [ "$magic" != "7f454c46" ] || [ "$machine" != "$expected" ]; then
+        echo "$file is not a $label ELF executable" >&2
+        exit 1
+    fi
+}
+check_elf "$BACKEND_ARM64" b7 "64-bit ARM (arm64-v8a)"
+check_elf "$BACKEND_ARM" 28 "32-bit ARM (armeabi-v7a)"
 for file in module.prop update.json customize.sh service.sh backend.sh chip_map.tsv device_aliases.txt banner.png webroot/index.html; do
     if [ ! -f "$ROOT/$file" ]; then
         echo "Required module file not found: $file" >&2
@@ -29,8 +45,12 @@ for file in module.prop update.json customize.sh service.sh backend.sh chip_map.
     cp "$ROOT/$file" "$STAGE/$file"
 done
 cp "$ROOT/webroot/index.html" "$STAGE/webroot/index.html"
-cp "$BACKEND" "$STAGE/wct-backend"
-chmod 755 "$STAGE/wct-backend"
+# One binary per ABI; customize.sh keeps the one that runs on the device and
+# moves it to the module root as wct-backend.
+mkdir -p "$STAGE/bin/arm64-v8a" "$STAGE/bin/armeabi-v7a"
+cp "$BACKEND_ARM64" "$STAGE/bin/arm64-v8a/wct-backend"
+cp "$BACKEND_ARM" "$STAGE/bin/armeabi-v7a/wct-backend"
+chmod 755 "$STAGE"/bin/*/wct-backend
 
 for patch_dir in devices soc generic_qcom; do
     source_dir="$ROOT/patches/$patch_dir"

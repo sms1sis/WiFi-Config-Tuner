@@ -9,12 +9,41 @@ ui_print "━━━━━━━━━━━━━━━━━━━━━━━�
 # Device and patch detection, patch resolution, and stock-config import run
 # inside Rust. This script remains the manager's installer hook and handles
 # installer UI (ui_print / volume keys), which managers expose to shell.
-chmod +x "$MODPATH/wct-backend" || {
-    ui_print "! ERROR: Rust backend binary is missing."
+# The ZIP carries one Rust binary per ABI. Keep whichever one runs on this
+# device (64-bit first), install it as wct-backend and drop the rest.
+WCT_SELECTED=
+for abi in arm64-v8a armeabi-v7a; do
+    candidate="$MODPATH/bin/$abi/wct-backend"
+    [ -f "$candidate" ] || continue
+    chmod 755 "$candidate"
+    "$candidate" >/dev/null 2>&1
+    rc=$?
+    # 126/127 = could not execute (wrong architecture / missing loader);
+    # anything else means the binary started (it prints usage and exits 1).
+    if [ "$rc" -ne 126 ] && [ "$rc" -ne 127 ]; then
+        WCT_SELECTED=$abi
+        break
+    fi
+done
+if [ -z "$WCT_SELECTED" ]; then
+    ui_print "! ERROR: no compatible Rust backend in this ZIP for this device"
+    ui_print "! (CPU ABI: $(getprop ro.product.cpu.abi 2>/dev/null))"
+    exit 1
+fi
+cp "$MODPATH/bin/$WCT_SELECTED/wct-backend" "$MODPATH/wct-backend" || {
+    ui_print "! ERROR: could not install the Rust backend."
     exit 1
 }
+chmod 755 "$MODPATH/wct-backend"
+rm -rf "$MODPATH/bin"
+ui_print "- Backend : Rust ($WCT_SELECTED)"
+
 PREPARE_OUTPUT=$("$MODPATH/wct-backend" prepare_install 2>/dev/null)
 case "$PREPARE_OUTPUT" in
+    '')
+        ui_print "! ERROR: Rust installer produced no output."
+        exit 1
+        ;;
     '{"status":"error"'*)
         ui_print "! ERROR: $PREPARE_OUTPUT"
         exit 1

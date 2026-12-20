@@ -1,3 +1,15 @@
+## v7.2.4 - 32-bit support and Custom Profile Builder fix
+
+### Fixes
+- **Custom Profile Builder no longer re-enables switches.** The builder used to reload `custom.patch` on every visit to Tools, which discarded unsaved edits and re-showed the old custom selection after another profile (Balanced, Performance, Stock) was applied. It now keeps unsaved edits across tab switches, shows the saved selection only while Custom is the active profile, and starts clean after another profile is applied.
+
+### Packaging
+- **Release ZIPs now include both 64-bit (arm64-v8a) and 32-bit (armeabi-v7a) Rust backends.** The installer runs each binary and keeps the one that works on the device, and stops with a clear error instead of continuing with an unusable backend.
+- The release workflow builds both targets, requires a changelog entry for the version, creates the GitHub release as a draft before tagging (so a failed run can be repeated), and no longer adds a hard-coded co-author to the release commit. CI also type-checks both Android targets.
+- Release builds are size-optimized and stripped.
+
+---
+
 ## v7.2.3 - New patches and few fixes
 
 ### Reliability

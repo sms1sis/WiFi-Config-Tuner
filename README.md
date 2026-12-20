@@ -78,11 +78,12 @@ Your saved profile (`perf`/`balanced`/`custom`/`stock`) is preserved automatical
 
 ## Packaging
 
-### Build a dev test ZIP (Linux host, arm64 Android device)
+### Build a dev test ZIP (Linux host; 64-bit and 32-bit ARM Android)
 
-Install Rust and the Android NDK first. These commands find the newest
-versioned NDK directory installed under `ANDROID_HOME/ndk`; run them from the
-project root.
+The module ships two Rust binaries, `arm64-v8a` and `armeabi-v7a`; the
+installer keeps whichever one runs on the device. Install Rust and the Android
+NDK first. These commands find the newest versioned NDK directory installed
+under `ANDROID_HOME/ndk`; run them from the project root.
 
 Fish:
 
@@ -92,8 +93,9 @@ set -x ANDROID_NDK_HOME (find "$ANDROID_HOME/ndk" -mindepth 1 -maxdepth 1 -type 
 set -x ANDROID_API_LEVEL 24
 set -x NDK_BIN "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
 
-rustup target add aarch64-linux-android
+rustup target add aarch64-linux-android armv7-linux-androideabi
 set -x CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER "$NDK_BIN/aarch64-linux-android$ANDROID_API_LEVEL-clang"
+set -x CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER "$NDK_BIN/armv7a-linux-androideabi$ANDROID_API_LEVEL-clang"
 ```
 
 Bash or Zsh:
@@ -104,41 +106,28 @@ export ANDROID_NDK_HOME="$(find "$ANDROID_HOME/ndk" -mindepth 1 -maxdepth 1 -typ
 export ANDROID_API_LEVEL=24
 export NDK_BIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
 
-rustup target add aarch64-linux-android
+rustup target add aarch64-linux-android armv7-linux-androideabi
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDK_BIN/aarch64-linux-android${ANDROID_API_LEVEL}-clang"
+export CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER="$NDK_BIN/armv7a-linux-androideabi${ANDROID_API_LEVEL}-clang"
 ```
 
-In either shell, confirm that the linker path exists, then run:
+(The NDK's 32-bit compiler wrapper is named `armv7a-...`, while the Rust target
+is `armv7-...`.) In either shell, confirm the linkers exist, then run:
 
 ```sh
 test -x "$CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER"
+test -x "$CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER"
 
-# Run the host-side unit tests, then cross-compile the Android executable.
+# Run the host-side unit tests, then cross-compile both Android executables.
 cargo test --manifest-path rust/Cargo.toml
 cargo build --manifest-path rust/Cargo.toml --release --target aarch64-linux-android
+cargo build --manifest-path rust/Cargo.toml --release --target armv7-linux-androideabi
 
-# Assemble only module files in a clean staging directory. Keep updater and
-# banner metadata with their referenced files; documentation and source are not
-# copied.
-rm -rf dist/module
-mkdir -p dist/module/webroot
-cp module.prop update.json customize.sh service.sh backend.sh chip_map.tsv device_aliases.txt dist/module/
-cp banner.png dist/module/
-cp webroot/index.html dist/module/webroot/
-find patches -type f -name '*.patch' -exec sh -c '
-    for file do
-        mkdir -p "dist/module/$(dirname "$file")"
-        cp "$file" "dist/module/$file"
-    done
-' sh {} +
-cp rust/target/aarch64-linux-android/release/wct-backend dist/module/wct-backend
-chmod 755 dist/module/wct-backend
-
-# Create a fresh ZIP containing only the staged module runtime.
-rm -f WiFi-Config-Tuner.zip
-cd dist/module
-zip -r ../../WiFi-Config-Tuner.zip *
-cd ../..
+# Assemble only module files (and verify each binary's architecture) into a ZIP.
+sh scripts/package-release.sh \
+    rust/target/aarch64-linux-android/release/wct-backend \
+    rust/target/armv7-linux-androideabi/release/wct-backend \
+    WiFi-Config-Tuner.zip
 ```
 
 ### Rust backend
@@ -168,8 +157,9 @@ node scripts/check-webui.mjs
 
 CI runs both checks on every push and pull request.
 
-The build commands above cross-compile `wct-backend` and place it in the module
-root before creating the test ZIP. Install/boot scripts remain thin shell
+The build commands above cross-compile `wct-backend` for both ABIs and package
+them under `bin/<abi>/`; `customize.sh` installs the one that runs on the device
+as `wct-backend` in the module root. Install/boot scripts remain thin shell
 integration points because root managers invoke those hooks directly.
 
 ### Publishing a release
@@ -178,10 +168,10 @@ After merging to `main`, run **Actions → Release → Run workflow** on the
 `main` branch and enter the new `major.minor.patch` version without a `v`
 prefix. The workflow increments `versionCode`, updates `module.prop`,
 `update.json`, and the README badge, runs tests, cross-compiles the Android
-backend, and creates a ZIP containing only the module runtime files. It then
+backend for both 64-bit (arm64-v8a) and 32-bit (armeabi-v7a) ARM, and creates a ZIP containing only the module runtime files. It then
 commits the version bump, tags the release, and attaches the ZIP and its
 SHA-256 checksum to the GitHub release. The requested version must be newer
-than the current version; the workflow requires permission to push to `main`
+than the current version, and `changelog.md` must already contain a `## v<version>` entry; the workflow requires permission to push to `main`
 and create tags/releases.
 
 ---
@@ -353,7 +343,7 @@ Detection uses seven layered checks in order (blocklist for platform-glue driver
 ```
 WiFi-Config-Tuner/
 ├── backend.sh              ← Thin compatibility launcher for the Rust CLI
-├── wct-backend             ← Rust runtime backend (included in built module ZIP)
+├── wct-backend             ← Rust runtime backend (installed from bin/arm64-v8a or bin/armeabi-v7a in the ZIP)
 ├── customize.sh            ← Root-manager installer hook; delegates setup to Rust
 ├── service.sh              ← Re-applies the saved profile on every boot
 ├── module.prop              ← Module metadata

@@ -10,8 +10,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi
       - name: Rust unit tests
         run: cargo test --manifest-path rust/Cargo.toml --locked
+      # Type-check (no linking, so no NDK needed) for both shipped ABIs; catches
+      # 32-bit-only breakage such as usize/u64 or libc type mismatches.
+      - name: Check Android targets compile
+        run: |
+          cargo check --manifest-path rust/Cargo.toml --locked --target aarch64-linux-android
+          cargo check --manifest-path rust/Cargo.toml --locked --target armv7-linux-androideabi
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
