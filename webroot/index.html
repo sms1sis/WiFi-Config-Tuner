@@ -1952,6 +1952,8 @@ class App {
         this.driverType = 'unknown';
         this.driverName = 'unknown';
         this.customState = {};
+        this.customDirty  = false;   // unsaved edits in the Custom Profile Builder
+        this.currentMode  = 'stock'; // last mode reported by / applied through the backend
         this.$log    = document.getElementById('console-output');
         this.$reset  = document.getElementById('reset-btn');
         this.$banner = document.getElementById('reboot-banner');
@@ -2106,6 +2108,7 @@ class App {
     }
 
     updateUIState(mode) {
+        this.currentMode = mode;
         const dot   = document.getElementById('status-dot');
         const label = document.getElementById('current-mode');
         ['btn-perf','btn-bal','btn-stock','btn-custom'].forEach(id => document.getElementById(id)?.classList.remove('active'));
@@ -2144,6 +2147,7 @@ class App {
             if (r.status === 'success') {
                 this.log(`[CFG] ${r.message} (${r.params_applied ?? '?'} params)`, 'success');
                 this.updateUIState(mode);
+                this.resetCustomBuilder();
                 if (r.driver_type) { this.driverType = r.driver_type; this.driverName = r.driver_name || this.driverName; this.updateDriverTag(); }
                 if      (this.driverType === 'modular') { this.log('[DRV] MODULAR — triggering reload…', 'info'); setTimeout(() => this.softReset(true), 400); }
                 else if (this.driverType === 'builtin') { this.log('[DRV] BUILT-IN — reboot required', 'builtin'); this.showRebootBanner(); }
@@ -2703,24 +2707,55 @@ class App {
 
     // ---- Custom Profile Builder ----
 
-    async loadCustomBuilder() {
+    // Fresh, all-off builder state (nothing selected, nothing unsaved).
+    resetCustomBuilder() {
         this.customState = {};
         CUSTOM_PARAMS.forEach(p => { this.customState[p.key] = { enabled: false, value: p.def }; });
+        this.customDirty = false;
+        this.renderCustomBuilder();
+        this.updateCustomHint();
+    }
 
-        const r = parseJson(await this.ksu.runAction('get_custom_patch'));
-        if (r && r.status === 'success' && r.content) {
-            try {
-                const bytes = Uint8Array.from(atob(r.content), c => c.charCodeAt(0));
-                const text = new TextDecoder().decode(bytes);
-                text.split('\n').forEach(line => {
-                    const eq = line.indexOf('=');
-                    if (eq < 0) return;
-                    const k = line.slice(0, eq).trim();
-                    const v = line.slice(eq + 1).trim();
-                    if (this.customState[k]) { this.customState[k].enabled = true; this.customState[k].value = v; }
-                });
-            } catch (e) { /* malformed/legacy content — start from defaults */ }
+    async loadCustomBuilder() {
+        // The builder is re-entered on every visit to Tools. Never throw away
+        // edits the user hasn't applied yet — they would snap back to whatever
+        // is saved on disk (this is what re-enabled switches the user had
+        // just turned off).
+        if (this.customDirty) {
+            this.renderCustomBuilder();
+            this.updateCustomHint();
+            return;
         }
+
+        const state = {};
+        CUSTOM_PARAMS.forEach(p => { state[p.key] = { enabled: false, value: p.def }; });
+
+        // custom.patch stays on disk after another profile is applied (it is
+        // only replayed at boot while the mode is "custom"), so only show it as
+        // the current selection while Custom is actually the active profile.
+        const m = parseJson(await this.ksu.runAction('get_mode'));
+        if (m?.mode) this.currentMode = m.mode;
+
+        if (this.currentMode === 'custom') {
+            const r = parseJson(await this.ksu.runAction('get_custom_patch'));
+            if (r && r.status === 'success' && r.content) {
+                try {
+                    const bytes = Uint8Array.from(atob(r.content), c => c.charCodeAt(0));
+                    const text = new TextDecoder().decode(bytes);
+                    text.split('\n').forEach(line => {
+                        const eq = line.indexOf('=');
+                        if (eq < 0) return;
+                        const k = line.slice(0, eq).trim();
+                        const v = line.slice(eq + 1).trim();
+                        if (state[k]) { state[k].enabled = true; state[k].value = v; }
+                    });
+                } catch (e) { /* malformed/legacy content — start from defaults */ }
+            }
+        }
+
+        // The user may have touched a switch while we were waiting on the backend.
+        if (this.customDirty) return;
+        this.customState = state;
         this.renderCustomBuilder();
         this.updateCustomHint();
     }
@@ -2762,16 +2797,19 @@ class App {
     }
 
     cpToggle(key, checked) {
+        this.customDirty = true;
         this.customState[key].enabled = checked;
         this.renderCustomBuilder();
     }
 
     cpSetValue(key, val) {
+        this.customDirty = true;
         this.customState[key].value = val;
         this.renderCustomBuilder();
     }
 
     cpRangeInput(key, val) {
+        this.customDirty = true;
         this.customState[key].value = val;
         const p = CUSTOM_PARAMS.find(x => x.key === key);
         const lbl = document.getElementById(`cp-val-${key}`);
@@ -2799,6 +2837,7 @@ class App {
 
     clearCustomProfile() {
         CUSTOM_PARAMS.forEach(p => { this.customState[p.key] = { enabled: false, value: p.def }; });
+        this.customDirty = true;
         this.renderCustomBuilder();
         const status = document.getElementById('cp-status');
         status.style.color = 'var(--text-dim)';
@@ -2829,6 +2868,7 @@ class App {
                 status.style.color = 'var(--green)';
                 status.textContent = r.message;
                 this.log(`[CUSTOM] ${r.message}`, 'success');
+                this.customDirty = false; // what's on screen is now what's saved
                 this.updateUIState('custom');
                 this.updateCustomHint();
                 if (r.driver_type) { this.driverType = r.driver_type; this.driverName = r.driver_name || this.driverName; this.updateDriverTag(); }
