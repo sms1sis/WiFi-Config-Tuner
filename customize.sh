@@ -92,7 +92,19 @@ chmod +x "$MODPATH/backend.sh" "$MODPATH/wct-backend"
 # ---------------------------------------------------------------------------
 CAN_PROMPT=1
 command -v getevent >/dev/null 2>&1 || CAN_PROMPT=0
-command -v timeout   >/dev/null 2>&1 || CAN_PROMPT=0
+# Toybox on some ROMs has no `timeout`; fall back to the root manager's busybox.
+TIMEOUT_CMD=""
+if command -v timeout >/dev/null 2>&1; then
+    TIMEOUT_CMD="timeout"
+else
+    for BB in /data/adb/magisk/busybox /data/adb/ksu/bin/busybox /data/adb/ap/bin/busybox; do
+        if [ -x "$BB" ] && "$BB" timeout 1 true >/dev/null 2>&1; then
+            TIMEOUT_CMD="$BB timeout"
+            break
+        fi
+    done
+fi
+[ -n "$TIMEOUT_CMD" ] || CAN_PROMPT=0
 ls /dev/input/event* >/dev/null 2>&1 || CAN_PROMPT=0
 
 if [ "$CAN_PROMPT" = "1" ] && [ -f "$PATCH_DIR/perf.patch" ] && [ -f "$PATCH_DIR/balanced.patch" ]; then
@@ -138,7 +150,8 @@ if [ "$CAN_PROMPT" = "1" ] && [ -f "$PATCH_DIR/perf.patch" ] && [ -f "$PATCH_DIR
             LAST_PRINTED="$CUR_LABEL"
         fi
 
-        LINE=$(timeout 1 getevent -lc 1 2>/dev/null | grep -m1 "KEY_VOLUME")
+        # shellcheck disable=SC2086  # TIMEOUT_CMD is deliberately word-split
+        LINE=$($TIMEOUT_CMD 1 getevent -lc 1 2>/dev/null | grep -m1 "KEY_VOLUME")
         ELAPSED=$((ELAPSED + 1))
         [ -z "$LINE" ] && continue
 
