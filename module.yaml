@@ -1,0 +1,21 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/KernelSU-Modules/tools/main/schemas/module.schema.json
+schemaVersion: 1
+id: wifi_config_tuner
+name: WiFi Config Tuner
+summary: Patch-based, driver-aware Wi-Fi tuning for Qualcomm devices, with Balanced and Performance profiles, a WebUI and snapshot rollback.
+description: README.md
+license: GPL-3.0-only
+homepage: https://github.com/sms1sis/WiFi-Config-Tuner
+support: https://github.com/sms1sis/WiFi-Config-Tuner/issues
+tags: [wifi, qualcomm, network, tweaks, webui]
+
+authors:
+  - name: sms1sis
+    url: https://github.com/sms1sis
+
+compatibility:
+  androidMinApi: 24
+  architectures: [arm64-v8a, armeabi-v7a]
+
+release:
+  assetPattern: "WiFi-Config-Tuner.zip"
