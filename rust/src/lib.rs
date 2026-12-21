@@ -26,6 +26,15 @@ const WPA_SOCKETS: [&str; 6] = [
     "/var/run/wpa_supplicant/wlan0",
 ];
 
+/// Result of one backend action.
+#[derive(Clone, Debug)]
+pub struct Response {
+    /// One line of JSON for the WebUI / install hooks.
+    pub body: String,
+    /// `false` when the action failed (the process should exit non-zero).
+    pub success: bool,
+}
+
 #[derive(Clone, Debug)]
 pub struct App {
     module_dir: PathBuf,
@@ -57,11 +66,25 @@ impl App {
         }
     }
 
-    pub fn run_action(&self, action: &str, arg: Option<&str>) -> String {
+    /// Run an action and return its JSON body together with whether it
+    /// succeeded. Failures are `Err` inside the backend, so the exit status no
+    /// longer depends on searching the JSON text for `"status":"error"`.
+    pub fn execute(&self, action: &str, arg: Option<&str>) -> Response {
         match self.dispatch(action, arg.unwrap_or("")) {
-            Ok(response) => response,
-            Err(error) => json_error(&error.to_string()),
+            Ok(body) => Response {
+                body,
+                success: true,
+            },
+            Err(error) => Response {
+                body: json_error(&error.to_string()),
+                success: false,
+            },
         }
+    }
+
+    /// Like [`App::execute`] but returns only the JSON body.
+    pub fn run_action(&self, action: &str, arg: Option<&str>) -> String {
+        self.execute(action, arg).body
     }
 
     fn dispatch(&self, action: &str, arg: &str) -> io::Result<String> {
@@ -91,7 +114,7 @@ impl App {
             "reapply_custom" => self.reapply_custom(),
             "get_mode" => self.get_mode(),
             "get_debug_info_json" => self.get_debug_info_json(),
-            _ => Ok(json_error(&format!("Unknown action: {action}"))),
+            _ => Err(io::Error::other(format!("Unknown action: {action}"))),
         }
     }
 
@@ -197,7 +220,7 @@ impl App {
         ])
         .to_lowercase();
         let Some((patch_dir, patch_source)) = self.resolve_patch_details(&device, &soc) else {
-            return Ok(json_error(&format!(
+            return Err(io::Error::other(format!(
                 "No patch files found for this device. Device: {} SoC: {}",
                 if device.is_empty() {
                     "unknown"
@@ -485,19 +508,19 @@ impl App {
 
         let device_path = Path::new(WLAN_DEVICE);
         if !device_path.is_symlink() {
-            return Ok(json_error("wlan0 device path not found."));
+            return Err(io::Error::other("wlan0 device path not found."));
         }
         let device = symlink_basename(device_path);
         let driver = symlink_basename(&device_path.join("driver"));
         let bus = symlink_basename(&device_path.join("subsystem"));
         if device.is_empty() || driver.is_empty() || bus.is_empty() {
-            return Ok(json_error(
+            return Err(io::Error::other(
                 "Could not resolve device/driver/bus paths for reload.",
             ));
         }
         let bind_dir = PathBuf::from(format!("/sys/bus/{bus}/drivers/{driver}"));
         if !bind_dir.is_dir() {
-            return Ok(json_error(&format!(
+            return Err(io::Error::other(format!(
                 "Bind path not found: {}",
                 bind_dir.display()
             )));
@@ -647,7 +670,7 @@ impl App {
 
     fn read_config(&self) -> io::Result<String> {
         let Some(config) = self.resolve_config() else {
-            return Ok(json_error("Config file not found."));
+            return Err(io::Error::other("Config file not found."));
         };
         let content = fs::read(&config)?;
         let lines = content.iter().filter(|byte| **byte == b'\n').count();
@@ -661,14 +684,14 @@ impl App {
 
     fn write_config(&self, encoded: &str) -> io::Result<String> {
         if encoded.is_empty() {
-            return Ok(json_error("No content provided."));
+            return Err(io::Error::other("No content provided."));
         }
         let Some(config) = self.resolve_config() else {
-            return Ok(json_error("Config file not found."));
+            return Err(io::Error::other("Config file not found."));
         };
         let content = match base64_decode(encoded) {
             Ok(content) if !content.is_empty() => content,
-            _ => return Ok(json_error("Failed to decode or write config.")),
+            _ => return Err(io::Error::other("Failed to decode or write config.")),
         };
         backup_once(&config)?;
         atomic_write(&config, &content)?;
@@ -681,11 +704,11 @@ impl App {
 
     fn restore_backup(&self) -> io::Result<String> {
         let Some(config) = self.resolve_config() else {
-            return Ok(json_error("Config file not found."));
+            return Err(io::Error::other("Config file not found."));
         };
         let backup = append_suffix(&config, ".bak");
         if !backup.is_file() {
-            return Ok(json_error(
+            return Err(io::Error::other(
                 "No backup found. Apply a profile first to create one.",
             ));
         }
@@ -705,12 +728,12 @@ impl App {
 
     fn apply_mode(&self, mode: &str) -> io::Result<String> {
         if !["perf", "balanced", "stock"].contains(&mode) {
-            return Ok(json_error(&format!("Unknown mode: {mode}")));
+            return Err(io::Error::other(format!("Unknown mode: {mode}")));
         }
         let dtype = self.driver_type();
         let dname = driver_name();
         let Some(config) = self.resolve_config() else {
-            return Ok(json_error(
+            return Err(io::Error::other(
                 "Wi-Fi config file not found. Module may not be installed correctly.",
             ));
         };
@@ -724,7 +747,9 @@ impl App {
         if mode == "stock" {
             let backup = append_suffix(&config, ".bak");
             if !backup.is_file() {
-                return Ok(json_error("Backup not found. Cannot restore stock config."));
+                return Err(io::Error::other(
+                    "Backup not found. Cannot restore stock config.",
+                ));
             }
             fs::copy(backup, &config)?;
             sync_filesystems();
@@ -738,13 +763,13 @@ impl App {
         }
 
         let Some(patch_dir) = self.resolve_patch_dir() else {
-            return Ok(json_error(
+            return Err(io::Error::other(
                 "No patch directory found for this device. Check installed patch profiles.",
             ));
         };
         let patch_file = patch_dir.join(format!("{mode}.patch"));
         if !patch_file.is_file() {
-            return Ok(json_error(&format!(
+            return Err(io::Error::other(format!(
                 "Patch file missing: {}",
                 patch_file.display()
             )));
@@ -764,14 +789,16 @@ impl App {
 
     fn snapshot_create(&self, label: &str) -> io::Result<String> {
         let Some(config) = self.resolve_config() else {
-            return Ok(json_error("Config file not found."));
+            return Err(io::Error::other("Config file not found."));
         };
         match self.create_snapshot(label, &self.saved_mode(), &config) {
             Ok(id) => Ok(format!(
                 "{{\"status\":\"success\",\"id\":{},\"message\":\"Snapshot saved.\"}}",
                 json_string(&id)
             )),
-            Err(error) => Ok(json_error(&format!("Failed to create snapshot: {error}"))),
+            Err(error) => Err(io::Error::other(format!(
+                "Failed to create snapshot: {error}"
+            ))),
         }
     }
 
@@ -889,17 +916,19 @@ impl App {
 
     fn snapshot_restore(&self, id: &str) -> io::Result<String> {
         if id.is_empty() {
-            return Ok(json_error("No snapshot id provided."));
+            return Err(io::Error::other("No snapshot id provided."));
         }
         if !valid_snapshot_id(id) {
-            return Ok(json_error("Invalid snapshot id."));
+            return Err(io::Error::other("Invalid snapshot id."));
         }
         let source = self.snapshot_dir().join(format!("{id}.ini"));
         if !source.is_file() {
-            return Ok(json_error("Snapshot not found (it may have been pruned)."));
+            return Err(io::Error::other(
+                "Snapshot not found (it may have been pruned).",
+            ));
         }
         let Some(config) = self.resolve_config() else {
-            return Ok(json_error("Config file not found."));
+            return Err(io::Error::other("Config file not found."));
         };
         // Read the selected snapshot before taking the safety snapshot: creating
         // it can prune the oldest record, which may be this very snapshot.
@@ -933,10 +962,10 @@ impl App {
 
     fn snapshot_delete(&self, id: &str) -> io::Result<String> {
         if id.is_empty() {
-            return Ok(json_error("No snapshot id provided."));
+            return Err(io::Error::other("No snapshot id provided."));
         }
         if !valid_snapshot_id(id) {
-            return Ok(json_error("Invalid snapshot id."));
+            return Err(io::Error::other("Invalid snapshot id."));
         }
         let records = self.snapshot_records()?;
         let kept: Vec<_> = records
@@ -974,14 +1003,14 @@ impl App {
 
     fn apply_custom(&self, encoded: &str) -> io::Result<String> {
         if encoded.is_empty() {
-            return Ok(json_error("No parameters selected."));
+            return Err(io::Error::other("No parameters selected."));
         }
         let patch = match base64_decode(encoded) {
             Ok(content) if !content.is_empty() => content,
-            _ => return Ok(json_error("Failed to decode custom profile.")),
+            _ => return Err(io::Error::other("Failed to decode custom profile.")),
         };
         let Some(config) = self.resolve_config() else {
-            return Ok(json_error(
+            return Err(io::Error::other(
                 "Wi-Fi config file not found. Module may not be installed correctly.",
             ));
         };
@@ -1010,11 +1039,11 @@ impl App {
 
     fn reapply_custom(&self) -> io::Result<String> {
         let Some(config) = self.resolve_config() else {
-            return Ok(json_error("Nothing to reapply."));
+            return Err(io::Error::other("Nothing to reapply."));
         };
         let patch = match fs::read(self.custom_patch_file()) {
             Ok(patch) if !patch.is_empty() => patch,
-            _ => return Ok(json_error("Nothing to reapply.")),
+            _ => return Err(io::Error::other("Nothing to reapply.")),
         };
         apply_patch_content(&config, &patch)?;
         sync_filesystems();
@@ -2088,10 +2117,10 @@ mod tests {
         let listed = app.snapshot_list().unwrap();
         assert!(listed.contains("manual"));
         let id = app.snapshot_records().unwrap()[0].id.clone();
-        assert!(app
-            .snapshot_restore("../escape")
-            .unwrap()
-            .contains("\"status\":\"error\""));
+        let rejected = app.execute("snapshot_restore", Some("../escape"));
+        assert!(!rejected.success);
+        assert!(rejected.body.contains("\"status\":\"error\""));
+        assert!(rejected.body.contains("Invalid snapshot id."));
         assert!(app
             .snapshot_restore(&id)
             .unwrap()
@@ -2357,5 +2386,20 @@ mod tests {
         fs::write(dir.join("bind"), "").unwrap();
         assert!(rebind_device(&dir, "soc:wifi", Duration::ZERO).is_err());
         assert_eq!(fs::read_to_string(dir.join("bind")).unwrap(), "");
+    }
+
+    #[test]
+    fn failures_are_typed_and_success_bodies_are_not_misread_as_errors() {
+        let tree = TestTree::new();
+        tree.config("key=1\n");
+        let app = tree.app();
+        assert!(!app.execute("no_such_action", None).success);
+        assert!(!app.execute("apply_mode", Some("turbo")).success);
+        // A snapshot label that merely *contains* the error marker is data,
+        // not a failure.
+        let label = "\"status\":\"error\"";
+        let created = app.execute("snapshot_create", Some(label));
+        assert!(created.success, "{}", created.body);
+        assert!(app.execute("snapshot_list", None).success);
     }
 }

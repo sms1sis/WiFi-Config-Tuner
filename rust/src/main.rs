@@ -49,13 +49,12 @@ fn main() -> ExitCode {
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| Path::new("/data/adb/wcs").to_path_buf());
     let app = wifi_config_tuner::App::new(module_dir, state_dir);
-    let response = app.run_action(&action, argument.as_deref());
-    let failed = response.contains("\"status\":\"error\"");
-    println!("{response}");
-    if failed {
-        ExitCode::FAILURE
-    } else {
+    let response = app.execute(&action, argument.as_deref());
+    println!("{}", response.body);
+    if response.success {
         ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
     }
 }
 
