@@ -35,7 +35,7 @@ This root module lets you tune your device's Wi-Fi driver configuration between 
 
 Every mode change is checkpointed automatically in **Snapshot History**, so you can always roll back — see [Snapshot History & Rollback](#snapshot-history--rollback) below.
 
-All changes are **systemless** — the module overlays your vendor Wi-Fi config at install time and writes patches on top at runtime. A full uninstall leaves zero traces.
+All changes are **systemless** — the module overlays your vendor Wi-Fi config at install time and writes patches on top at runtime. Removing the module removes the overlay; snapshots and saved state stay in `/data/adb/wcs/` until you delete that folder. (A config found only under `/data` can't be overlaid and is edited in place, so switch to **Stock** before removing the module.)
 
 ---
 
@@ -44,6 +44,7 @@ All changes are **systemless** — the module overlays your vendor Wi-Fi config 
 - Android device with a **Qualcomm Wi-Fi chipset** (WCN36xx / WCN39xx / QCA family)
 - A root solution with WebUI support (KernelSU, KernelSU-Next, APatch, Magisk, etc.)
 - Root access
+- **KernelSU 3.0 or newer:** install a [metamodule](https://kernelsu.org/guide/metamodule.html) such as `meta-overlayfs` first. Without one, the module's `system/` files are not mounted and profile changes never reach the real Wi-Fi config.
 
 ---
 
@@ -56,12 +57,19 @@ All changes are **systemless** — the module overlays your vendor Wi-Fi config 
    - Select the most specific patch profile available (see [Patch Resolution](#patch-resolution) below).
    - Import your stock `WCNSS_qcom_cfg.ini` into the module overlay.
    - Prompt you to pick an initial profile with the **Volume buttons** — Volume Down cycles Stock → Balanced → Performance, Volume Up confirms. No input for 15s leaves it at Stock; you can always change it later from the app. Skipped automatically on headless flashes (fastboot/ADB sideload, or a manager that doesn't forward key events to the install shell) — install proceeds at Stock without waiting.
+   - On an **update**, keep your saved profile without asking, and carry over the stock backup.
 4. Reboot once after flashing.
 5. Open **your root manager → Modules → WiFi Config Tuner → Open WebUI**.
 
 > **No reboot needed** to switch profiles on devices with a modular (loadable) Wi-Fi driver — the driver is reloaded automatically. Devices with a built-in (kernel-compiled) driver will prompt you to reboot.
 
 > The module card in your root manager's Modules list shows the currently active profile (e.g. `... [⚡ Performance]`) appended to the description — no need to open the WebUI just to check what's applied. It updates whenever you change profiles, and re-syncs on every boot.
+
+### Updates, fresh installs and ROM updates
+
+- **Updating** keeps your saved profile.
+- **A fresh install** (after removing the module) forgets the saved and custom profiles. Snapshots are kept.
+- **After a ROM update** the installer warns you. Remove the module, reboot and install it again so it picks up the new stock config.
 
 ### Upgrading from WiFi Config Switcher (pre-v7.0.0)
 
@@ -183,9 +191,10 @@ The WebUI is accessible directly from your root manager and shows:
 - **Active mode badge** — current profile (Performance / Balanced / Custom / Stock)
 - **Driver pill** — detected driver type (`Modular · qca_cld3_wlan` or `Built-in · wlan`) with colour coding
 - **Patch profile card** — which patch is active and how it was matched (device / SoC / generic fallback)
-- **Live stats** — Signal (dBm), Link speed (Mbps), Frequency (MHz), SSID
+- **Live stats** — Signal (dBm), Link speed (Mbps), Frequency (MHz), SSID; shows `--` when not connected
 - Stats polling runs only while the Dashboard is selected and the WebView is visible; overlapping root queries are skipped.
-- **Reboot banner** — shown automatically when a built-in driver is detected after a config change
+- **Reboot banner** — shown after a config change on a built-in driver
+- **Edge-to-edge layout** — on managers that support `insets.css`
 - **Snapshot History** — timestamped rollback points on the Tools page, see below
 - **Custom Profile Builder** — guided parameter editor on the Tools page, see below
 - **Log box** — timestamped, colour-coded log of every action taken
@@ -210,7 +219,7 @@ The Tools page keeps a rolling history of your `WCNSS_qcom_cfg.ini`, so tuning i
 A guided alternative to hand-editing the raw `.ini` for people who just want to tune one or two values, available on its own **Tools** tab (between Dashboard and Config):
 
 - Exposes 7 known parameters: `gEnableBmps`, `gEnableImps`, `gDataInactivityTimeout`, `TxPower2g`, `TxPower5g`, `gChannelBondingMode24GHz`, `gRoamScanOffloadEnabled`.
-- Each has its own **include** switch — only the parameters you turn on are written to the config; everything else is left exactly as your last-applied profile set it.
+- Each has its own **include** switch — only the parameters you turn on are written to the config; settings managed by any profile otherwise return to stock. Manual edits to other keys are kept.
 - Selections persist in `/data/adb/wcs/custom.patch` and are **re-applied automatically on boot**, the same as Perf/Balanced.
 - Apply from the Dashboard's 4th profile button (**Custom**, jumps straight to the Tools tab) or directly from the Tools tab.
 
@@ -347,6 +356,7 @@ WiFi-Config-Tuner/
 ├── customize.sh            ← Root-manager installer hook; delegates setup to Rust
 ├── service.sh              ← Re-applies the saved profile on every boot
 ├── module.prop              ← Module metadata
+├── module.yaml              ← KernelSU Modules listing metadata
 ├── update.json              ← OTA update descriptor
 ├── chip_map.tsv             ← SoC ID → Wi-Fi chip name lookup table (contributor-editable data file)
 ├── device_aliases.txt       ← Device codename → alias map, shared by install and runtime Rust resolution
@@ -386,7 +396,7 @@ WiFi-Config-Tuner/
 
 2. **Runtime Actions (`backend.sh` → `wct-backend`)** — The WebUI and boot hook keep calling `backend.sh` with the established action names. It forwards those calls to the Rust CLI, which implements profile apply, config editing, snapshots, driver detection/reload, stats, custom profiles, and diagnostics with the same JSON response contract.
 
-3. **Mode and Custom Apply** — Rust applies `KEY=VALUE` patches, updates active or commented keys in place, inserts missing keys before `END` (or appends them), and records the selected mode. Custom patches contain only the parameters enabled in the WebUI; other config keys remain untouched.
+3. **Mode and Custom Apply** — Rust first returns every profile-managed key to its stock value, so profiles never stack. It then applies `KEY=VALUE` patches, updates active or commented keys in place, inserts missing keys before `END` (or appends them), and records the selected mode. Custom patches contain only the parameters enabled in the WebUI; other config keys remain untouched.
 
 4. **Snapshot History** — Rust manages timestamped copies under `/data/adb/wcs/snapshots/`, tracked in a TSV manifest, capped at 20 entries. Restore first snapshots the current state.
 
@@ -411,7 +421,7 @@ Then open a GitHub issue with your device codename and the path.
 No patch exists for your device or SoC and the `generic_qcom` folder is missing. Reinstall the module or add a patch file (see [Adding a New Device](#adding-a-new-device)).
 
 **Profile applied but no effect**
-If the driver is built-in (the WebUI will say so), you must reboot after applying a profile. The config is written correctly — only the running driver needs a restart.
+On KernelSU 3.0 or newer, check that a metamodule is installed (see [Requirements](#requirements)). If the driver is built-in (the WebUI will say so), you must reboot after applying a profile. The config is written correctly — only the running driver needs a restart.
 
 **WebUI shows "Root manager API not detected (Browser Mode)"**
 You're opening `index.html` directly in a browser instead of through your root manager. Open it via Manager → Modules → WiFi Config Tuner → Open WebUI.
