@@ -1845,12 +1845,27 @@
 class KsuBridge {
     constructor() {
         this.hasKsu = !!(window.ksu && window.ksu.exec);
+        this.execCount = 0;
         this.actionScript = '/data/adb/modules/wifi_config_tuner/backend.sh';
     }
     async exec(cmd) {
         if (!this.hasKsu) { console.log('Mock:', cmd); return '{"status":"error","message":"Root manager API not detected"}'; }
         try {
-            const r = await window.ksu.exec(cmd);
+            // exec(cmd) alone runs synchronously and freezes the page, so
+            // pass the name of a global callback instead.
+            const r = await new Promise((resolve, reject) => {
+                const name = `wct_exec_${Date.now()}_${++this.execCount}`;
+                window[name] = (errno, stdout, stderr) => {
+                    delete window[name];
+                    resolve({ errno, stdout, stderr });
+                };
+                try {
+                    window.ksu.exec(cmd, '{}', name);
+                } catch (error) {
+                    delete window[name];
+                    reject(error);
+                }
+            });
             if (r && typeof r === 'object' && r.errno !== undefined) {
                 // The backend reports handled failures as JSON on stdout and
                 // exits non-zero. Keep that structured message instead of
