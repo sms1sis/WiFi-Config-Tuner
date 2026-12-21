@@ -1,3 +1,9 @@
+## v7.3.2
+
+### Fixes
+- A fresh install after removing the module no longer re-applies the previous profile. Snapshots are kept.
+- The built-in driver log message no longer reads as if a reboot is needed right away.
+
 ## v7.3.1
 
 ### Fixes

@@ -2075,7 +2075,7 @@ class App {
         if (this.driverType === 'modular')
             this.log(`[DRV] MODULAR · ${this.driverName} — live reload supported`, 'success');
         else if (this.driverType === 'builtin')
-            this.log(`[DRV] BUILT-IN · ${this.driverName} — reboot required`, 'builtin');
+            this.log(`[DRV] BUILT-IN · ${this.driverName} — changes take effect after a reboot`, 'builtin');
         else
             this.log('[DRV] TYPE UNKNOWN — detection inconclusive', 'warning');
     }
@@ -2187,7 +2187,7 @@ class App {
                 this.resetCustomBuilder();
                 if (r.driver_type) { this.driverType = r.driver_type; this.driverName = r.driver_name || this.driverName; this.updateDriverTag(); }
                 if      (this.driverType === 'modular') { this.log('[DRV] MODULAR — triggering reload…', 'info'); setTimeout(() => this.softReset(true), 400); }
-                else if (this.driverType === 'builtin') { this.log('[DRV] BUILT-IN — reboot required', 'builtin'); this.showRebootBanner(); }
+                else if (this.driverType === 'builtin') { this.log('[DRV] BUILT-IN — saved, reboot to apply this change', 'builtin'); this.showRebootBanner(); }
                 else                                    { this.log('[DRV] UNKNOWN — skipping reload', 'warning'); }
             } else {
                 this.log(`ERROR: ${r.message || 'unknown'}`, 'error');
@@ -2913,7 +2913,7 @@ class App {
                 this.updateCustomHint();
                 if (r.driver_type) { this.driverType = r.driver_type; this.driverName = r.driver_name || this.driverName; this.updateDriverTag(); }
                 if      (this.driverType === 'modular') { this.log('[DRV] MODULAR — triggering reload…', 'info'); setTimeout(() => this.softReset(true), 400); }
-                else if (this.driverType === 'builtin') { this.log('[DRV] BUILT-IN — reboot required', 'builtin'); this.showRebootBanner(); }
+                else if (this.driverType === 'builtin') { this.log('[DRV] BUILT-IN — saved, reboot to apply this change', 'builtin'); this.showRebootBanner(); }
                 await this.refreshSnapshots();
                 if (this.configLoaded) await this.loadConfig();
             } else {
