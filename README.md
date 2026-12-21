@@ -3,7 +3,7 @@
 > **Generic Qualcomm Edition** — Rust-powered, patch-based Wi-Fi tuning for Qualcomm Android devices, managed through a clean WebUI inside your root manager.
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-v7.2.4-blue?style=flat-square"/>
+  <img src="https://img.shields.io/badge/version-v7.3.0-blue?style=flat-square"/>
   <img src="https://img.shields.io/badge/platform-Qualcomm-red?style=flat-square"/>
   <img src="https://img.shields.io/badge/root-Universal-orange?style=flat-square"/>
   <img src="https://img.shields.io/badge/license-GPL--3.0-green?style=flat-square"/>
