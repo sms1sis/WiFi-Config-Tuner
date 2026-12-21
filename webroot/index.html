@@ -1425,7 +1425,7 @@
         <div class="banner-body">
           <div class="banner-title">Reboot Required</div>
           <div class="banner-desc" id="reboot-banner-desc">Built-in driver detected. Config written — reboot to apply.</div>
-          <button class="banner-btn" onclick="app.requestReboot()">
+          <button class="banner-btn" data-click="requestReboot">
             <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><path d="M17.65 6.35A7.958 7.958 0 0 0 12 4C7.58 4 4 7.58 4 12s3.58 8 8 8 8-3.58 8-8h-2c0 3.31-2.69 6-6 6s-6-2.69-6-6 2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L11 13h7V6l-2.35.35z"/></svg>
             Reboot Now
           </button>
@@ -1437,21 +1437,21 @@
         <div class="panel-label">Performance Profile</div>
         <div class="panel-body">
           <div class="profile-row">
-            <button class="prof-btn perf" id="btn-perf" onclick="app.applyMode('perf')">
+            <button class="prof-btn perf" id="btn-perf" data-click="applyMode" data-arg="perf">
               <svg viewBox="0 0 24 24" fill="currentColor"><path d="M13,10h7l-9,11v-7H4l9-11V10z"/></svg>
               Perf
               <span class="phint" id="hint-perf"></span>
             </button>
-            <button class="prof-btn bal" id="btn-bal" onclick="app.applyMode('balanced')">
+            <button class="prof-btn bal" id="btn-bal" data-click="applyMode" data-arg="balanced">
               <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12,2L4.5,20.29L5.21,21L12,18L18.79,21L19.5,20.29L12,2Z"/></svg>
               Balanced
               <span class="phint" id="hint-balanced"></span>
             </button>
-            <button class="prof-btn stock" id="btn-stock" onclick="app.applyMode('stock')">
+            <button class="prof-btn stock" id="btn-stock" data-click="applyMode" data-arg="stock">
               <svg viewBox="0 0 24 24" fill="currentColor"><path d="M13,3H6V21H18V8L13,3M13,9V4.5L17.5,9H13Z"/></svg>
               Stock
             </button>
-            <button class="prof-btn custom" id="btn-custom" onclick="app.goToCustomBuilder()">
+            <button class="prof-btn custom" id="btn-custom" data-click="goToCustomBuilder">
               <svg viewBox="0 0 24 24" fill="currentColor"><path d="M22.7 19l-9.1-9.1c.9-2.3.4-5-1.5-6.9-2-2-5-2.4-7.4-1.3L9 6 6 9 1.6 4.7C.4 7.1.9 10.1 2.9 12.1c1.9 1.9 4.6 2.4 6.9 1.5l9.1 9.1c.4.4 1 .4 1.4 0l2.3-2.3c.5-.4.5-1.1.1-1.4z"/></svg>
               Custom
               <span class="phint" id="hint-custom"></span>
@@ -1465,15 +1465,15 @@
         <div class="panel-label">Utilities</div>
         <div class="panel-body">
           <div class="util-row">
-            <button id="reset-btn" class="util-btn danger" onclick="app.softReset()">
+            <button id="reset-btn" class="util-btn danger" data-click="softReset">
               <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12,5V1L7,6L12,11V7A5,5 0 0,1 17,12A5,5 0 0,1 12,17A5,5 0 0,1 7,12H5A7,7 0 0,0 12,19A7,7 0 0,0 19,12A7,7 0 0,0 12,5Z"/></svg>
               Reload
             </button>
-            <button class="util-btn" onclick="app.showDriverInfo()">
+            <button class="util-btn" data-click="showDriverInfo">
               <svg viewBox="0 0 24 24" fill="currentColor"><path d="M11,9H13V7H11M12,20C7.59,20 4,16.41 4,12C4,7.59 7.59,4 12,4C16.41,4 20,7.59 20,12C20,16.41 16.41,20 12,20M12,2A10,10 0 0,0 2,12A10,10 0 0,0 12,22A10,10 0 0,0 22,12A10,10 0 0,0 12,2M11,17H13V11H11V17Z"/></svg>
               Driver
             </button>
-            <button class="util-btn" onclick="app.runDebug()">
+            <button class="util-btn" data-click="runDebug">
               <svg viewBox="0 0 24 24" fill="currentColor"><path d="M20 8h-2.81c-.45-.78-1.07-1.45-1.82-1.96L17 4.41 15.59 3l-2.17 2.17C12.96 5.06 12.49 5 12 5s-.96.06-1.41.17L8.41 3 7 4.41l1.62 1.63C7.88 6.55 7.26 7.22 6.81 8H4v2h2.09c-.05.33-.09.66-.09 1v1H4v2h2v1c0 .34.04.67.09 1H4v2h2.81c1.04 1.79 2.97 3 5.19 3s4.15-1.21 5.19-3H20v-2h-2.09c.05-.33.09-.66.09-1v-1h2v-2h-2v-1c0-.34-.04-.67-.09-1H20V8zm-6 8h-4v-2h4v2zm0-4h-4v-2h4v2z"/></svg>
               Debug
             </button>
@@ -1485,7 +1485,7 @@
       <div class="panel log-panel">
         <div class="log-header">
           <div class="panel-label" style="padding:0">System Log</div>
-          <button class="log-clear" onclick="app.clearLog()">CLR</button>
+          <button class="log-clear" data-click="clearLog">CLR</button>
         </div>
         <div id="console-output"></div>
       </div>
@@ -1513,11 +1513,11 @@
           <div class="cp-hint">Toggle on only the parameters you want to control — everything else is left as-is.</div>
           <div id="cp-param-list"></div>
           <div class="cp-btn-row">
-            <button class="config-btn success" onclick="app.applyCustomProfile()">
+            <button class="config-btn success" data-click="applyCustomProfile">
               <svg viewBox="0 0 24 24" fill="currentColor"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/></svg>
               Apply Custom Profile
             </button>
-            <button class="config-btn" onclick="app.clearCustomProfile()">
+            <button class="config-btn" data-click="clearCustomProfile">
               <svg viewBox="0 0 24 24" fill="currentColor"><path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
               Clear
             </button>
@@ -1530,14 +1530,14 @@
       <div class="panel">
         <div class="panel-label" style="display:flex;align-items:center;justify-content:space-between;padding:12px 14px 0">
           <span>Snapshot History</span>
-          <button class="config-search-btn" onclick="app.refreshSnapshots()" title="Refresh">
+          <button class="config-search-btn" data-click="refreshSnapshots" title="Refresh">
             <svg viewBox="0 0 24 24" fill="currentColor" width="12" height="12"><path d="M17.65 6.35A7.958 7.958 0 0 0 12 4C7.58 4 4 7.58 4 12s3.58 8 8 8c3.73 0 6.84-2.55 7.73-6h-2.08c-.82 2.33-3.04 4-5.65 4-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg>
           </button>
         </div>
         <div class="panel-body" style="padding:0 0 4px">
           <div class="snap-create-row">
             <input class="config-search-input" id="snapshot-label-input" placeholder="Snapshot label (optional)…" maxlength="60" autocomplete="off" spellcheck="false"/>
-            <button class="config-btn primary" onclick="app.createSnapshot()">
+            <button class="config-btn primary" data-click="createSnapshot">
               <svg viewBox="0 0 24 24" fill="currentColor"><path d="M17 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V7l-4-4zm-5 16a3 3 0 1 1 0-6 3 3 0 0 1 0 6zm3-10H5V5h10v4z"/></svg>
               Save
             </button>
@@ -1566,7 +1566,7 @@
       <div class="panel config-main-panel">
         <div class="panel-label" style="display:flex;align-items:center;justify-content:space-between;padding:12px 14px 0">
           <span>WCNSS_qcom_cfg.ini</span>
-          <button class="config-search-btn" id="search-toggle-btn" onclick="app.toggleSearch()" title="Search">
+          <button class="config-search-btn" id="search-toggle-btn" data-click="toggleSearch" title="Search">
             <svg viewBox="0 0 24 24" fill="currentColor" width="12" height="12"><path d="M15.5 14h-.79l-.28-.27A6.471 6.471 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></svg>
           </button>
         </div>
@@ -1575,29 +1575,29 @@
           <!-- Search Bar -->
           <div class="config-search-bar" id="config-search-bar">
             <div class="config-search-row">
-              <input class="config-search-input" id="search-input" placeholder="Find…" oninput="app.searchUpdate()" onkeydown="app.searchKeydown(event)" autocomplete="off" spellcheck="false"/>
+              <input class="config-search-input" id="search-input" placeholder="Find…" data-input="searchUpdate" data-keydown="searchKeydown" autocomplete="off" spellcheck="false"/>
               <span class="config-search-count" id="search-count"></span>
-              <button class="config-search-btn" onclick="app.searchPrev()" title="Previous">▲</button>
-              <button class="config-search-btn" onclick="app.searchNext()" title="Next">▼</button>
+              <button class="config-search-btn" data-click="searchPrev" title="Previous">▲</button>
+              <button class="config-search-btn" data-click="searchNext" title="Next">▼</button>
             </div>
             <div class="config-search-row">
-              <input class="config-search-input" id="replace-input" placeholder="Replace…" onkeydown="app.replaceKeydown(event)" autocomplete="off" spellcheck="false"/>
-              <button class="config-search-btn" onclick="app.replaceOne()">Replace</button>
-              <button class="config-search-btn" onclick="app.replaceAll()">All</button>
+              <input class="config-search-input" id="replace-input" placeholder="Replace…" data-keydown="replaceKeydown" autocomplete="off" spellcheck="false"/>
+              <button class="config-search-btn" data-click="replaceOne">Replace</button>
+              <button class="config-search-btn" data-click="replaceAll">All</button>
             </div>
           </div>
 
           <textarea class="config-textarea" id="config-editor" spellcheck="false" placeholder="Loading config…"></textarea>
           <div class="config-btn-row">
-            <button class="config-btn primary" onclick="app.loadConfig()">
+            <button class="config-btn primary" data-click="loadConfig">
               <svg viewBox="0 0 24 24" fill="currentColor"><path d="M19 8l-4 4h3c0 3.31-2.69 6-6 6a6 6 0 0 1-5.65-4H4.26A8 8 0 0 0 12 20a8 8 0 0 0 8-8h3l-4-4zM6 12c0-3.31 2.69-6 6-6a6 6 0 0 1 5.65 4h2.09A8 8 0 0 0 12 4a8 8 0 0 0-8 8H1l4 4 4-4H6z"/></svg>
               Reload
             </button>
-            <button class="config-btn success" onclick="app.saveConfig()">
+            <button class="config-btn success" data-click="saveConfig">
               <svg viewBox="0 0 24 24" fill="currentColor"><path d="M17 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V7l-4-4zm-5 16a3 3 0 1 1 0-6 3 3 0 0 1 0 6zm3-10H5V5h10v4z"/></svg>
               Save & Apply
             </button>
-            <button class="config-btn danger" onclick="app.restoreBackup()">
+            <button class="config-btn danger" data-click="restoreBackup">
               <svg viewBox="0 0 24 24" fill="currentColor"><path d="M13 3a9 9 0 0 0-9 9H1l3.89 3.89.07.14L9 12H6a7 7 0 0 1 7-7 7 7 0 0 1 7 7 7 7 0 0 1-7 7c-1.93 0-3.68-.79-4.94-2.06l-1.42 1.42A8.954 8.954 0 0 0 13 21a9 9 0 0 0 9-9 9 9 0 0 0-9-9z"/></svg>
               Restore
             </button>
@@ -1622,7 +1622,7 @@
       <div class="panel">
         <div class="panel-label">Appearance</div>
         <div class="panel-body" style="padding:0">
-          <button class="settings-row theme-opt" id="theme-opt-scifi" onclick="app.setTheme('scifi')">
+          <button class="settings-row theme-opt" id="theme-opt-scifi" data-click="setTheme" data-arg="scifi">
             <span class="settings-row-icon">🎨</span>
             <span class="settings-row-body">
               <span class="settings-row-title">Sci-Fi</span>
@@ -1631,7 +1631,7 @@
             <span class="settings-row-check" id="check-scifi"></span>
           </button>
           <div class="settings-divider"></div>
-          <button class="settings-row theme-opt" id="theme-opt-normal" onclick="app.setTheme('normal')">
+          <button class="settings-row theme-opt" id="theme-opt-normal" data-click="setTheme" data-arg="normal">
             <span class="settings-row-icon">☀️</span>
             <span class="settings-row-body">
               <span class="settings-row-title">Light</span>
@@ -1640,7 +1640,7 @@
             <span class="settings-row-check" id="check-normal"></span>
           </button>
           <div class="settings-divider"></div>
-          <button class="settings-row theme-opt" id="theme-opt-normal-dark" onclick="app.setTheme('normal-dark')">
+          <button class="settings-row theme-opt" id="theme-opt-normal-dark" data-click="setTheme" data-arg="normal-dark">
             <span class="settings-row-icon">🌙</span>
             <span class="settings-row-body">
               <span class="settings-row-title">Dark</span>
@@ -1655,7 +1655,7 @@
       <div class="panel">
         <div class="panel-label">Stats Refresh Interval</div>
         <div class="panel-body" style="padding:0">
-          <button class="settings-row interval-opt" id="interval-opt-3" onclick="app.setRefreshInterval(3)">
+          <button class="settings-row interval-opt" id="interval-opt-3" data-click="setRefreshInterval" data-arg="3">
             <span class="settings-row-icon">⚡</span>
             <span class="settings-row-body">
               <span class="settings-row-title">3 seconds</span>
@@ -1664,7 +1664,7 @@
             <span class="settings-row-check" id="check-interval-3"></span>
           </button>
           <div class="settings-divider"></div>
-          <button class="settings-row interval-opt" id="interval-opt-5" onclick="app.setRefreshInterval(5)">
+          <button class="settings-row interval-opt" id="interval-opt-5" data-click="setRefreshInterval" data-arg="5">
             <span class="settings-row-icon">🔄</span>
             <span class="settings-row-body">
               <span class="settings-row-title">5 seconds</span>
@@ -1673,7 +1673,7 @@
             <span class="settings-row-check" id="check-interval-5"></span>
           </button>
           <div class="settings-divider"></div>
-          <button class="settings-row interval-opt" id="interval-opt-10" onclick="app.setRefreshInterval(10)">
+          <button class="settings-row interval-opt" id="interval-opt-10" data-click="setRefreshInterval" data-arg="10">
             <span class="settings-row-icon">🐢</span>
             <span class="settings-row-body">
               <span class="settings-row-title">10 seconds</span>
@@ -1682,7 +1682,7 @@
             <span class="settings-row-check" id="check-interval-10"></span>
           </button>
           <div class="settings-divider"></div>
-          <button class="settings-row interval-opt" id="interval-opt-30" onclick="app.setRefreshInterval(30)">
+          <button class="settings-row interval-opt" id="interval-opt-30" data-click="setRefreshInterval" data-arg="30">
             <span class="settings-row-icon">💤</span>
             <span class="settings-row-body">
               <span class="settings-row-title">30 seconds</span>
@@ -1697,7 +1697,7 @@
       <div class="panel">
         <div class="panel-label">Diagnostics</div>
         <div class="panel-body" style="padding:0">
-          <button class="settings-row" onclick="app.exportLog()">
+          <button class="settings-row" data-click="exportLog">
             <span class="settings-row-icon">📋</span>
             <span class="settings-row-body">
               <span class="settings-row-title">Copy Log to Clipboard</span>
@@ -1706,7 +1706,7 @@
             <span class="settings-row-arrow">›</span>
           </button>
           <div class="settings-divider"></div>
-          <button class="settings-row" onclick="app.exportDebugInfo()">
+          <button class="settings-row" data-click="exportDebugInfo">
             <span class="settings-row-icon">🛠</span>
             <span class="settings-row-body">
               <span class="settings-row-title">Export Debug Info</span>
@@ -1721,7 +1721,7 @@
       <div class="panel">
         <div class="panel-label">Advanced</div>
         <div class="panel-body" style="padding:0">
-          <button class="settings-row" onclick="app.softReset()">
+          <button class="settings-row" data-click="softReset">
             <span class="settings-row-icon">⚙️</span>
             <span class="settings-row-body">
               <span class="settings-row-title">Force Driver Reload</span>
@@ -1730,7 +1730,7 @@
             <span class="settings-row-arrow">›</span>
           </button>
           <div class="settings-divider"></div>
-          <button class="settings-row settings-row-danger" onclick="app.resetPreferences()">
+          <button class="settings-row settings-row-danger" data-click="resetPreferences">
             <span class="settings-row-icon">🗑</span>
             <span class="settings-row-body">
               <span class="settings-row-title">Reset Preferences</span>
@@ -1792,19 +1792,19 @@
 
 </div>
 <nav class="bottom-nav">
-  <button class="nav-btn active" id="nav-dashboard" onclick="app.navigate('dashboard')">
+  <button class="nav-btn active" id="nav-dashboard" data-click="navigate" data-arg="dashboard">
     <svg viewBox="0 0 24 24" fill="currentColor" width="28" height="28"><path d="M3 13h8V3H3v10zm0 8h8v-6H3v6zm10 0h8V11h-8v10zm0-18v6h8V3h-8z"/></svg>
     <span>Dashboard</span>
   </button>
-  <button class="nav-btn" id="nav-tools" onclick="app.navigate('tools')">
+  <button class="nav-btn" id="nav-tools" data-click="navigate" data-arg="tools">
     <svg viewBox="0 0 24 24" fill="currentColor" width="28" height="28"><path d="M22.7 19l-9.1-9.1c.9-2.3.4-5-1.5-6.9-2-2-5-2.4-7.4-1.3L9 6 6 9 1.6 4.7C.4 7.1.9 10.1 2.9 12.1c1.9 1.9 4.6 2.4 6.9 1.5l9.1 9.1c.4.4 1 .4 1.4 0l2.3-2.3c.5-.4.5-1.1.1-1.4z"/></svg>
     <span>Tools</span>
   </button>
-  <button class="nav-btn" id="nav-config" onclick="app.navigate('config')">
+  <button class="nav-btn" id="nav-config" data-click="navigate" data-arg="config">
     <svg viewBox="0 0 24 24" fill="currentColor" width="28" height="28"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8l-6-6zm-1 1.5L18.5 9H13V3.5zM6 20V4h5v7h7v9H6z"/></svg>
     <span>Config</span>
   </button>
-  <button class="nav-btn" id="nav-settings" onclick="app.navigate('settings')">
+  <button class="nav-btn" id="nav-settings" data-click="navigate" data-arg="settings">
     <svg viewBox="0 0 24 24" fill="currentColor" width="28" height="28"><path d="M19.14,12.94c0.04-0.3,0.06-0.61,0.06-0.94c0-0.32-0.02-0.64-0.07-0.94l2.03-1.58c0.18-0.14,0.23-0.41,0.12-0.61 l-1.92-3.32c-0.12-0.22-0.37-0.29-0.59-0.22l-2.39,0.96c-0.5-0.38-1.03-0.7-1.62-0.94L14.4,2.81c-0.04-0.24-0.24-0.41-0.48-0.41 h-3.84c-0.24,0-0.43,0.17-0.47,0.41L9.25,5.35C8.66,5.59,8.12,5.92,7.63,6.29L5.24,5.33c-0.22-0.08-0.47,0-0.59,0.22L2.74,8.87 C2.62,9.08,2.66,9.34,2.86,9.48l2.03,1.58C4.84,11.36,4.8,11.69,4.8,12s0.02,0.64,0.07,0.94l-2.03,1.58 c-0.18,0.14-0.23,0.41-0.12,0.61l1.92,3.32c0.12,0.22,0.37,0.29,0.59,0.22l2.39-0.96c0.5,0.38,1.03,0.7,1.62,0.94l0.36,2.54 c0.05,0.24,0.24,0.41,0.48,0.41h3.84c0.24,0,0.44-0.17,0.47-0.41l0.36-2.54c0.59-0.24,1.13-0.56,1.62-0.94l2.39,0.96 c0.22,0.08,0.47,0,0.59-0.22l1.92-3.32c0.12-0.22,0.07-0.47-0.12-0.61L19.14,12.94z M12,15.6c-1.98,0-3.6-1.62-3.6-3.6 s1.62-3.6,3.6-3.6s3.6,1.62,3.6,3.6S13.98,15.6,12,15.6z"/></svg>
     <span>Settings</span>
   </button>
@@ -1979,10 +1979,18 @@ class App {
     }
 
     // Shows the modal and resolves true/false based on the user's choice.
-    // opts: { title, message (HTML allowed), okLabel }
+    // opts: { title, subject (shown in bold), message (plain text), okLabel }
+    // Everything is inserted as text nodes, never parsed as HTML.
     confirmAction(opts) {
         this.$confirmTitle.textContent = opts.title || 'Confirm';
-        this.$confirmMessage.innerHTML = opts.message || '';
+        const parts = [];
+        if (opts.subject) {
+            const b = document.createElement('b');
+            b.textContent = opts.subject;
+            parts.push(b, ' ');
+        }
+        parts.push(opts.message || '');
+        this.$confirmMessage.replaceChildren(...parts);
         this.$confirmOk.textContent = opts.okLabel || 'Confirm';
         this.$confirmOverlay.classList.add('open');
         return new Promise((resolve) => { this._confirmResolve = resolve; });
@@ -2340,6 +2348,7 @@ class App {
     }
 
     setRefreshInterval(secs) {
+        secs = Number(secs); // arrives as a data-arg string
         this.refreshInterval = secs;
         try { localStorage.setItem('wcs_interval', secs); } catch {}
         this._syncIntervalChecks(secs);
@@ -2469,12 +2478,12 @@ class App {
         editor.setSelectionRange(start, start + qlen);
     }
 
-    searchKeydown(e) {
+    searchKeydown(_el, e) {
         if (e.key === 'Enter') { e.shiftKey ? this.searchPrev() : this.searchNext(); e.preventDefault(); }
         if (e.key === 'Escape') this.toggleSearch();
     }
 
-    replaceKeydown(e) {
+    replaceKeydown(_el, e) {
         if (e.key === 'Enter') { this.replaceOne(); e.preventDefault(); }
         if (e.key === 'Escape') this.toggleSearch();
     }
@@ -2635,10 +2644,10 @@ class App {
                         </div>
                     </div>
                     <div class="snapshot-actions">
-                        <button class="restore" title="Restore" onclick="app.restoreSnapshot('${s.id}')">
+                        <button class="restore" title="Restore" data-click="restoreSnapshot" data-arg="${escHtml(s.id)}">
                             <svg viewBox="0 0 24 24" fill="currentColor"><path d="M13 3a9 9 0 0 0-9 9H1l3.89 3.89.07.14L9 12H6a7 7 0 0 1 7-7 7 7 0 0 1 7 7 7 7 0 0 1-7 7c-1.93 0-3.68-.79-4.94-2.06l-1.42 1.42A8.954 8.954 0 0 0 13 21a9 9 0 0 0 9-9 9 9 0 0 0-9-9z"/></svg>
                         </button>
-                        <button class="delete" title="Delete" onclick="app.deleteSnapshot('${s.id}', this)">
+                        <button class="delete" title="Delete" data-click="deleteSnapshot" data-arg="${escHtml(s.id)}">
                             <svg viewBox="0 0 24 24" fill="currentColor"><path d="M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z"/></svg>
                         </button>
                     </div>
@@ -2683,7 +2692,8 @@ class App {
         const label = btn?.closest('.snapshot-row')?.querySelector('.snapshot-label')?.textContent;
         const ok = await this.confirmAction({
             title: 'Delete snapshot?',
-            message: `<b>${escHtml(label || id)}</b> will be permanently removed. This can't be undone.`,
+            subject: label || id,
+            message: "will be permanently removed. This can't be undone.",
             okLabel: 'Delete'
         });
         if (!ok) return;
@@ -2764,21 +2774,21 @@ class App {
             if (p.type === 'toggle') {
                 control = `
                     <div class="cp-toggle-pair">
-                        <button type="button" class="cp-toggle-btn${st.value === p.offVal ? ' on' : ''}" onclick="app.cpSetValue('${p.key}','${p.offVal}')">${escHtml(p.offLabel)}</button>
-                        <button type="button" class="cp-toggle-btn${st.value === p.onVal ? ' on' : ''}" onclick="app.cpSetValue('${p.key}','${p.onVal}')">${escHtml(p.onLabel)}</button>
+                        <button type="button" class="cp-toggle-btn${st.value === p.offVal ? ' on' : ''}" data-click="cpSetValue" data-arg="${escHtml(p.key)}" data-arg2="${escHtml(p.offVal)}">${escHtml(p.offLabel)}</button>
+                        <button type="button" class="cp-toggle-btn${st.value === p.onVal ? ' on' : ''}" data-click="cpSetValue" data-arg="${escHtml(p.key)}" data-arg2="${escHtml(p.onVal)}">${escHtml(p.onLabel)}</button>
                     </div>`;
             } else {
                 control = `
                     <div class="cp-range-row">
                         <input type="range" min="${p.min}" max="${p.max}" step="${p.step}" value="${st.value}"
-                            oninput="app.cpRangeInput('${p.key}', this.value)"/>
+                            data-input="cpRangeInput" data-arg="${escHtml(p.key)}"/>
                         <span class="cp-range-val" id="cp-val-${p.key}">${st.value}${p.unit}</span>
                     </div>`;
             }
             return `
                 <div class="cp-row${st.enabled ? ' enabled' : ''}" data-key="${p.key}">
                     <label class="cp-switch">
-                        <input type="checkbox" ${st.enabled ? 'checked' : ''} onchange="app.cpToggle('${p.key}', this.checked)"/>
+                        <input type="checkbox" ${st.enabled ? 'checked' : ''} data-change="cpToggle" data-arg="${escHtml(p.key)}"/>
                         <span class="cp-switch-track"></span>
                     </label>
                     <div class="cp-info">
@@ -2791,9 +2801,9 @@ class App {
         this.updateCpCount();
     }
 
-    cpToggle(key, checked) {
+    cpToggle(key, el) {
         this.customDirty = true;
-        this.customState[key].enabled = checked;
+        this.customState[key].enabled = el.checked;
         this.renderCustomBuilder();
     }
 
@@ -2803,7 +2813,8 @@ class App {
         this.renderCustomBuilder();
     }
 
-    cpRangeInput(key, val) {
+    cpRangeInput(key, el) {
+        const val = el.value;
         this.customDirty = true;
         this.customState[key].value = val;
         const p = CUSTOM_PARAMS.find(x => x.key === key);
@@ -2909,6 +2920,23 @@ class App {
 }
 
 window.app = new App();
+
+// Delegated UI events. Markup names a handler with data-click / data-input /
+// data-change / data-keydown (plus data-arg, data-arg2); the handler is called
+// as app.<name>(arg, arg2, element, event) with only the args that are present.
+// This replaces inline on*= attributes so the page needs no 'unsafe-inline'
+// event handlers and ids are never spliced into JavaScript source.
+for (const type of ['click', 'input', 'change', 'keydown']) {
+    document.addEventListener(type, (event) => {
+        const el = event.target instanceof Element ? event.target.closest(`[data-${type}]`) : null;
+        if (!el) return;
+        const name = el.dataset[type];
+        const handler = window.app[name];
+        if (typeof handler !== 'function' || name.startsWith('_')) return;
+        const args = [el.dataset.arg, el.dataset.arg2].filter((v) => v !== undefined);
+        handler.call(window.app, ...args, el, event);
+    });
+}
 </script>
 </body>
 </html>
