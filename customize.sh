@@ -1,4 +1,5 @@
 #!/system/bin/sh
+# shellcheck disable=SC2034  # read by the root manager, not by this script
 SKIPUNZIP=0
 
 ui_print "━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
@@ -35,7 +36,7 @@ cp "$MODPATH/bin/$WCT_SELECTED/wct-backend" "$MODPATH/wct-backend" || {
     exit 1
 }
 chmod 755 "$MODPATH/wct-backend"
-rm -rf "$MODPATH/bin"
+rm -rf "${MODPATH:?}/bin"
 ui_print "- Backend : Rust ($WCT_SELECTED)"
 
 PREPARE_OUTPUT=$("$MODPATH/wct-backend" prepare_install 2>/dev/null)

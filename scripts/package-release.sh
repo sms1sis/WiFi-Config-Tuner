@@ -9,7 +9,7 @@ fi
 BACKEND_ARM64=$1
 BACKEND_ARM=$2
 OUTPUT=$3
-ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 TEMP_ROOT=$(mktemp -d)
 trap 'rm -rf "$TEMP_ROOT"' EXIT HUP INT TERM
 STAGE="$TEMP_ROOT/module"
@@ -78,7 +78,7 @@ find "$STAGE/patches" -mindepth 2 -type d -print 2>/dev/null | while IFS= read -
 done
 
 mkdir -p "$(dirname "$OUTPUT")"
-OUTPUT=$(CDPATH= cd -- "$(dirname -- "$OUTPUT")" && pwd)/$(basename -- "$OUTPUT")
+OUTPUT=$(CDPATH='' cd -- "$(dirname -- "$OUTPUT")" && pwd)/$(basename -- "$OUTPUT")
 rm -f "$OUTPUT"
 (cd "$STAGE" && zip -qr "$OUTPUT" .)
 unzip -tq "$OUTPUT"

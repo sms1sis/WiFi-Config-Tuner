@@ -12,6 +12,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android,armv7-linux-androideabi
+          components: rustfmt, clippy
+      - name: Rust formatting
+        run: cargo fmt --manifest-path rust/Cargo.toml --check
+      - name: Clippy
+        run: cargo clippy --manifest-path rust/Cargo.toml --locked --all-targets -- -D warnings
       - name: Rust unit tests
         run: cargo test --manifest-path rust/Cargo.toml --locked
       # Type-check (no linking, so no NDK needed) for both shipped ABIs; catches
@@ -25,3 +30,5 @@ jobs:
           node-version: "22"
       - name: WebUI syntax check
         run: node scripts/check-webui.mjs
+      - name: Shell script lint
+        run: shellcheck -s sh customize.sh service.sh backend.sh scripts/package-release.sh
