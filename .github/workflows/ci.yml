@@ -25,7 +25,7 @@ jobs:
         run: |
           cargo check --manifest-path rust/Cargo.toml --locked --target aarch64-linux-android
           cargo check --manifest-path rust/Cargo.toml --locked --target armv7-linux-androideabi
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
       - name: WebUI syntax check
