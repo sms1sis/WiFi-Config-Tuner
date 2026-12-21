@@ -4,22 +4,17 @@
     <meta charset="UTF-8">
     <title>Wi-Fi Config Tuner</title>
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-    <!--
-      Loaded async (media=print swapped to all onload) so a slow/unreachable
-      network connection never blocks first paint -- this is a Wi-Fi tuning
-      tool, plausibly opened while the device's own Wi-Fi is misconfigured or
-      down. --mono/--head below already carry 'monospace'/'sans-serif' generic
-      fallbacks, so the UI stays fully legible and functional if this never
-      loads at all.
-      TODO(follow-up): fully self-host by bundling the .woff2 files under
-      webroot/fonts/ and removing this remote request entirely.
-    -->
-    <link rel="stylesheet"
-          href="https://fonts.googleapis.com/css2?family=Share+Tech+Mono&family=Orbitron:wght@400;700;900&family=Inter:wght@400;500;600&display=swap"
-          media="print" onload="this.media='all'">
-    <noscript>
-        <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Share+Tech+Mono&family=Orbitron:wght@400;700;900&family=Inter:wght@400;500;600&display=swap">
-    </noscript>
+    <!-- Fonts are bundled (webroot/fonts, SIL OFL) rather than fetched from Google:
+         this tool is often opened while the device's own Wi-Fi is down. -->
+    <style>
+        @font-face { font-family: 'Orbitron'; font-style: normal; font-weight: 400; font-display: swap; src: url('fonts/orbitron-latin-400-normal.woff2') format('woff2'); }
+        @font-face { font-family: 'Orbitron'; font-style: normal; font-weight: 700; font-display: swap; src: url('fonts/orbitron-latin-700-normal.woff2') format('woff2'); }
+        @font-face { font-family: 'Orbitron'; font-style: normal; font-weight: 900; font-display: swap; src: url('fonts/orbitron-latin-900-normal.woff2') format('woff2'); }
+        @font-face { font-family: 'Inter'; font-style: normal; font-weight: 400; font-display: swap; src: url('fonts/inter-latin-400-normal.woff2') format('woff2'); }
+        @font-face { font-family: 'Inter'; font-style: normal; font-weight: 500; font-display: swap; src: url('fonts/inter-latin-500-normal.woff2') format('woff2'); }
+        @font-face { font-family: 'Inter'; font-style: normal; font-weight: 600; font-display: swap; src: url('fonts/inter-latin-600-normal.woff2') format('woff2'); }
+        @font-face { font-family: 'Share Tech Mono'; font-style: normal; font-weight: 400; font-display: swap; src: url('fonts/share-tech-mono-latin-400-normal.woff2') format('woff2'); }
+    </style>
     <!-- Theme pre-init: must run synchronously before first paint to prevent FOUC -->
     <script>
         (function() {
