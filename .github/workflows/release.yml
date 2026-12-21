@@ -59,7 +59,7 @@ jobs:
         run: node scripts/check-webui.mjs
 
       - name: Install Android NDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
         with:
           packages: "platform-tools ndk;27.2.12479018"
 
