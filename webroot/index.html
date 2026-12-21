@@ -3,7 +3,9 @@
 <head>
     <meta charset="UTF-8">
     <title>Wi-Fi Config Tuner</title>
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <!-- Served by the KernelSU/APatch manager: turns on edge-to-edge and defines --window-inset-* -->
+    <link rel="stylesheet" href="/internal/insets.css">
     <!-- Fonts are bundled (webroot/fonts, SIL OFL) rather than fetched from Google:
          this tool is often opened while the device's own Wi-Fi is down. -->
     <style>
@@ -1356,6 +1358,23 @@
         .settings-row-danger .settings-row-sub   { color: var(--red); opacity: 0.7; }
         button.settings-row-danger:hover { background: var(--red-glow); }
 
+
+        /* ---- Edge to edge: backgrounds fill the screen, content stays clear of system bars ---- */
+        :root {
+            --safe-top:    var(--window-inset-top,    env(safe-area-inset-top, 0px));
+            --safe-bottom: var(--window-inset-bottom, env(safe-area-inset-bottom, 0px));
+            --safe-left:   var(--window-inset-left,   env(safe-area-inset-left, 0px));
+            --safe-right:  var(--window-inset-right,  env(safe-area-inset-right, 0px));
+        }
+        html, body { margin: 0; }
+        html { background: var(--bg); }
+        body { padding: 0; }
+        .page { top: var(--safe-top); left: var(--safe-left); right: var(--safe-right); }
+        .bottom-nav { padding: 0 var(--safe-right) var(--safe-bottom) var(--safe-left); }
+        .confirm-overlay {
+            padding: calc(24px + var(--safe-top)) calc(24px + var(--safe-right))
+                     calc(24px + var(--safe-bottom)) calc(24px + var(--safe-left));
+        }
     </style>
 </head>
 <body class="theme-loading no-transitions">
