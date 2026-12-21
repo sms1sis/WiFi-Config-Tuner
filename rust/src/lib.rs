@@ -12,6 +12,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 static TEMP_FILE_SEQUENCE: AtomicUsize = AtomicUsize::new(0);
 const SNAPSHOT_LIMIT: usize = 20;
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(2);
+/// Pause between the disable / unbind / bind / enable steps of a driver reload.
+const REBIND_SETTLE: Duration = Duration::from_secs(1);
+/// How many times a failing `bind` write is retried before giving up.
+const REBIND_ATTEMPTS: usize = 3;
 const WLAN_DEVICE: &str = "/sys/class/net/wlan0/device";
 const WPA_SOCKETS: [&str; 6] = [
     "/data/vendor/wifi/wpa/sockets/wlan0",
@@ -500,12 +504,20 @@ impl App {
         }
 
         let _ = run_command("svc", &["wifi", "disable"]);
-        thread::sleep(Duration::from_secs(1));
-        fs::write(bind_dir.join("unbind"), &device)?;
-        thread::sleep(Duration::from_secs(1));
-        fs::write(bind_dir.join("bind"), &device)?;
-        thread::sleep(Duration::from_secs(1));
+        thread::sleep(REBIND_SETTLE);
+        let rebound = rebind_device(&bind_dir, &device, REBIND_SETTLE);
+        if rebound.is_ok() {
+            thread::sleep(REBIND_SETTLE);
+        }
+        // Always bring Wi-Fi back, even when the rebind failed: otherwise a
+        // failed `bind` would leave the radio disabled until the next reboot.
         let _ = run_command("svc", &["wifi", "enable"]);
+        rebound.map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                format!("Driver reload failed ({error}); Wi-Fi was re-enabled."),
+            )
+        })?;
         Ok(format!(
             "{{\"status\":\"success\",\"driver_type\":\"modular\",\"driver_name\":{},\"message\":{}}}",
             json_string(&driver),
@@ -1426,6 +1438,25 @@ fn symlink_basename(path: &Path) -> String {
         .unwrap_or_default()
 }
 
+/// Unbind `device` from its driver and bind it again. A failing `unbind`
+/// changes nothing and is returned immediately; a failing `bind` is retried
+/// because the device is left without a driver until it succeeds.
+fn rebind_device(bind_dir: &Path, device: &str, settle: Duration) -> io::Result<()> {
+    fs::write(bind_dir.join("unbind"), device)?;
+    thread::sleep(settle);
+    let mut last_error = None;
+    for _ in 0..REBIND_ATTEMPTS {
+        match fs::write(bind_dir.join("bind"), device) {
+            Ok(()) => return Ok(()),
+            Err(error) => {
+                last_error = Some(error);
+                thread::sleep(settle);
+            }
+        }
+    }
+    Err(last_error.unwrap_or_else(|| io::Error::other("bind failed")))
+}
+
 fn driver_name() -> String {
     let name = symlink_basename(&Path::new(WLAN_DEVICE).join("driver"));
     if name.is_empty() {
@@ -2292,5 +2323,39 @@ mod tests {
             "stock\n"
         );
         assert_eq!(app.snapshot_records().unwrap().len(), snapshots_before + 1);
+    }
+
+    fn driver_dir(name: &str) -> PathBuf {
+        let dir = TestTree::new().root.join(name);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn rebind_unbinds_then_binds_the_device() {
+        let dir = driver_dir("rebind-ok");
+        fs::write(dir.join("unbind"), "").unwrap();
+        fs::write(dir.join("bind"), "").unwrap();
+        rebind_device(&dir, "soc:wifi", Duration::ZERO).unwrap();
+        assert_eq!(fs::read_to_string(dir.join("unbind")).unwrap(), "soc:wifi");
+        assert_eq!(fs::read_to_string(dir.join("bind")).unwrap(), "soc:wifi");
+    }
+
+    #[test]
+    fn rebind_reports_a_failing_bind_after_unbinding() {
+        let dir = driver_dir("rebind-bind-fails");
+        fs::write(dir.join("unbind"), "").unwrap();
+        fs::create_dir(dir.join("bind")).unwrap(); // writing a directory fails
+        assert!(rebind_device(&dir, "soc:wifi", Duration::ZERO).is_err());
+        assert_eq!(fs::read_to_string(dir.join("unbind")).unwrap(), "soc:wifi");
+    }
+
+    #[test]
+    fn rebind_stops_early_when_unbind_fails() {
+        let dir = driver_dir("rebind-unbind-fails");
+        fs::create_dir(dir.join("unbind")).unwrap(); // writing a directory fails
+        fs::write(dir.join("bind"), "").unwrap();
+        assert!(rebind_device(&dir, "soc:wifi", Duration::ZERO).is_err());
+        assert_eq!(fs::read_to_string(dir.join("bind")).unwrap(), "");
     }
 }
