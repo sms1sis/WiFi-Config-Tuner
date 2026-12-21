@@ -1,6 +1,7 @@
 ## v7.3.1
 
 ### Fixes
+- Signal, speed and frequency show `--` when Wi-Fi is off or not connected.
 - Switching profiles no longer leaves settings from the previous one behind. Manual edits to keys no profile manages are kept.
 - The installer warns when the ROM has changed since the stock config was saved.
 - A config found only under `/data` is edited in place instead of being overlaid.

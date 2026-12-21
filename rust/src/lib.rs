@@ -414,6 +414,11 @@ impl App {
         let mut dumpsys_timed_out = false;
 
         let wifi = command_output("cmd", &["wifi", "status"]);
+        // When there is no connection, `dumpsys wifi` still holds a WifiInfo
+        // with leftover or placeholder values, so do not fall back to it.
+        if is_disconnected(&wifi) {
+            return "{\"rssi\":\"--\",\"speed\":\"--\",\"freq\":\"--\",\"ssid\":\"--\"}".to_owned();
+        }
         if let Some(line) = wifi.lines().find(|line| line.starts_with("WifiInfo:")) {
             parse_wifi_info(line, &mut rssi, &mut speed, &mut freq, &mut ssid);
         }
@@ -1800,18 +1805,39 @@ fn parse_wifi_info(
     freq: &mut String,
     ssid: &mut String,
 ) {
+    // e.g. "Supplicant state: DISCONNECTED"
+    if line.contains("Supplicant state:") && !line.contains("Supplicant state: COMPLETED") {
+        return;
+    }
     if let Some(value) = quoted_value_after(line, "SSID:") {
         *ssid = value;
     }
-    if let Some(value) = integer_after(line, "RSSI:") {
+    if let Some(value) =
+        integer_after(line, "RSSI:").filter(|v| v.parse().is_ok_and(|n: i32| n > -127))
+    {
         *rssi = format!("{value} dBm");
     }
-    if let Some(value) = integer_after(line, "Link speed:") {
+    if let Some(value) =
+        integer_after(line, "Link speed:").filter(|v| v.parse().is_ok_and(|n: i32| n > 0))
+    {
         *speed = format!("{value} Mbps");
     }
-    if let Some(value) = integer_after(line, "Frequency:") {
+    if let Some(value) =
+        integer_after(line, "Frequency:").filter(|v| v.parse().is_ok_and(|n: i32| n > 0))
+    {
         *freq = format!("{value} MHz");
     }
+}
+
+/// Whether `cmd wifi status` says there is no connection.
+fn is_disconnected(status: &str) -> bool {
+    let connected = status
+        .lines()
+        .any(|line| line.starts_with("Wifi is connected") || line.starts_with("WifiInfo:"));
+    !connected
+        && status.lines().any(|line| {
+            line.starts_with("Wifi is disabled") || line.starts_with("Wifi is not connected")
+        })
 }
 
 fn quoted_value_after(line: &str, key: &str) -> Option<String> {
@@ -2193,6 +2219,26 @@ fn base64_decode(input: &str) -> Result<Vec<u8>, ()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn disconnected_wifi_shows_no_values() {
+        assert!(is_disconnected("Wifi is disabled\n"));
+        assert!(is_disconnected("Wifi is enabled\nWifi is not connected\n"));
+        assert!(!is_disconnected(
+            "Wifi is connected to \"a\"\nWifi is not connected\n"
+        ));
+        assert!(!is_disconnected(""));
+
+        for line in [
+            "mWifiInfo SSID: \"a\", Supplicant state: DISCONNECTED, RSSI: -60, Link speed: 72Mbps, Frequency: 2412MHz",
+            "mWifiInfo SSID: <unknown ssid>, RSSI: -127, Link speed: -1Mbps, Frequency: -1MHz",
+        ] {
+            let mut v: [String; 4] = std::array::from_fn(|_| "--".to_owned());
+            let [rssi, speed, freq, ssid] = &mut v;
+            parse_wifi_info(line, rssi, speed, freq, ssid);
+            assert_eq!(v, ["--", "--", "--", "--"]);
+        }
+    }
 
     #[test]
     fn profiles_replace_each_other_and_keep_manual_edits() {
