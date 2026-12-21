@@ -1,3 +1,4 @@
+use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
@@ -43,6 +44,9 @@ pub struct Response {
 pub struct App {
     module_dir: PathBuf,
     state_dir: PathBuf,
+    /// Driver type is fixed for the life of the process, but it is asked for
+    /// several times per action; detect it once.
+    driver_type: OnceCell<String>,
 }
 
 impl App {
@@ -57,16 +61,14 @@ impl App {
         let state_dir = std::env::var_os("WCT_STATE_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from(DEFAULT_STATE_DIR));
-        Ok(Self {
-            module_dir,
-            state_dir,
-        })
+        Ok(Self::new(module_dir, state_dir))
     }
 
     pub fn new(module_dir: impl Into<PathBuf>, state_dir: impl Into<PathBuf>) -> Self {
         Self {
             module_dir: module_dir.into(),
             state_dir: state_dir.into(),
+            driver_type: OnceCell::new(),
         }
     }
 
@@ -315,82 +317,7 @@ impl App {
     }
 
     fn driver_type(&self) -> String {
-        let driver_path = Path::new(WLAN_DEVICE).join("driver");
-        let driver = symlink_basename(&driver_path);
-        match driver.as_str() {
-            "icnss" | "icnss2" | "cnss" | "cnss2" | "wlan_platform" => return "builtin".to_owned(),
-            _ => {}
-        }
-        if Path::new(WLAN_DEVICE).join("driver/module").is_symlink() {
-            return "modular".to_owned();
-        }
-
-        if !driver.is_empty() && Path::new("/proc/config.gz").is_file() {
-            let key = match driver.as_str() {
-                "wlan" | "qca_cld3_wlan" | "qca_cld_wlan" => Some("CONFIG_WLAN"),
-                name if name.starts_with("ath10k") => Some("CONFIG_ATH10K"),
-                name if name.starts_with("ath11k") => Some("CONFIG_ATH11K"),
-                "brcmfmac" => Some("CONFIG_BRCMFMAC"),
-                "bcmdhd" => Some("CONFIG_BCMDHD"),
-                "iwlwifi" => Some("CONFIG_IWLWIFI"),
-                _ => None,
-            };
-            if let Some(key) = key {
-                let config = kernel_config();
-                if config.lines().any(|line| line == format!("{key}=y")) {
-                    return "builtin".to_owned();
-                }
-                if config.lines().any(|line| line == format!("{key}=m")) {
-                    return "modular".to_owned();
-                }
-            }
-        }
-
-        if !driver.is_empty() && driver != "." {
-            let module = Path::new("/sys/module").join(&driver);
-            if module.is_dir() {
-                return if module.join("sections").is_dir() {
-                    "modular"
-                } else {
-                    "builtin"
-                }
-                .to_owned();
-            }
-        }
-
-        if !driver.is_empty() && proc_module_loaded(&driver) {
-            return "modular".to_owned();
-        }
-        for module in [
-            "qca_cld3_wlan",
-            "qca_cld_wlan",
-            "qca6390",
-            "wl",
-            "bcmdhd",
-            "ath10k_pci",
-            "ath11k",
-            "brcmfmac",
-            "mt7921e",
-            "iwlwifi",
-        ] {
-            if proc_module_loaded(module) {
-                return "modular".to_owned();
-            }
-        }
-
-        let subsystem = symlink_basename(&Path::new(WLAN_DEVICE).join("subsystem"));
-        match subsystem.as_str() {
-            "platform" | "soc" => return "builtin".to_owned(),
-            "pci" | "usb" | "sdio" | "mmc" => return "modular".to_owned(),
-            _ => {}
-        }
-        if command_exists("lsmod") {
-            let output = command_output("lsmod", &[]);
-            if output.lines().skip(1).all(|line| line.trim().is_empty()) {
-                return "builtin".to_owned();
-            }
-        }
-        "unknown".to_owned()
+        self.driver_type.get_or_init(detect_driver_type).clone()
     }
 
     fn get_driver_type(&self) -> io::Result<String> {
@@ -1581,6 +1508,86 @@ fn run_command(command: &str, args: &[&str]) -> io::Result<Output> {
     }
 }
 
+/// Classify the Wi-Fi driver as `builtin`, `modular` or `unknown`.
+fn detect_driver_type() -> String {
+    let driver_path = Path::new(WLAN_DEVICE).join("driver");
+    let driver = symlink_basename(&driver_path);
+    match driver.as_str() {
+        "icnss" | "icnss2" | "cnss" | "cnss2" | "wlan_platform" => return "builtin".to_owned(),
+        _ => {}
+    }
+    if Path::new(WLAN_DEVICE).join("driver/module").is_symlink() {
+        return "modular".to_owned();
+    }
+
+    if !driver.is_empty() && Path::new("/proc/config.gz").is_file() {
+        let key = match driver.as_str() {
+            "wlan" | "qca_cld3_wlan" | "qca_cld_wlan" => Some("CONFIG_WLAN"),
+            name if name.starts_with("ath10k") => Some("CONFIG_ATH10K"),
+            name if name.starts_with("ath11k") => Some("CONFIG_ATH11K"),
+            "brcmfmac" => Some("CONFIG_BRCMFMAC"),
+            "bcmdhd" => Some("CONFIG_BCMDHD"),
+            "iwlwifi" => Some("CONFIG_IWLWIFI"),
+            _ => None,
+        };
+        if let Some(key) = key {
+            let config = kernel_config();
+            if config.lines().any(|line| line == format!("{key}=y")) {
+                return "builtin".to_owned();
+            }
+            if config.lines().any(|line| line == format!("{key}=m")) {
+                return "modular".to_owned();
+            }
+        }
+    }
+
+    if !driver.is_empty() && driver != "." {
+        let module = Path::new("/sys/module").join(&driver);
+        if module.is_dir() {
+            return if module.join("sections").is_dir() {
+                "modular"
+            } else {
+                "builtin"
+            }
+            .to_owned();
+        }
+    }
+
+    if !driver.is_empty() && proc_module_loaded(&driver) {
+        return "modular".to_owned();
+    }
+    for module in [
+        "qca_cld3_wlan",
+        "qca_cld_wlan",
+        "qca6390",
+        "wl",
+        "bcmdhd",
+        "ath10k_pci",
+        "ath11k",
+        "brcmfmac",
+        "mt7921e",
+        "iwlwifi",
+    ] {
+        if proc_module_loaded(module) {
+            return "modular".to_owned();
+        }
+    }
+
+    let subsystem = symlink_basename(&Path::new(WLAN_DEVICE).join("subsystem"));
+    match subsystem.as_str() {
+        "platform" | "soc" => return "builtin".to_owned(),
+        "pci" | "usb" | "sdio" | "mmc" => return "modular".to_owned(),
+        _ => {}
+    }
+    if command_exists("lsmod") {
+        let output = command_output("lsmod", &[]);
+        if output.lines().skip(1).all(|line| line.trim().is_empty()) {
+            return "builtin".to_owned();
+        }
+    }
+    "unknown".to_owned()
+}
+
 const KERNEL_CONFIG_GZ: &str = "/proc/config.gz";
 
 /// The running kernel's configuration (decompressed `/proc/config.gz`), or an
@@ -2444,5 +2451,18 @@ mod tests {
         fs::write(&path, b"not gzip data").unwrap();
         assert_eq!(read_gzip_text(&path), "");
         assert_eq!(read_gzip_text(&tree.root.join("missing.gz")), "");
+    }
+
+    #[test]
+    fn driver_type_is_detected_once_per_app() {
+        let tree = TestTree::new();
+        let app = tree.app();
+        app.driver_type.set("sentinel".to_owned()).unwrap();
+        assert_eq!(app.driver_type(), "sentinel");
+        assert_eq!(app.driver_type(), "sentinel");
+        let fresh = tree.app();
+        assert!(fresh.driver_type.get().is_none());
+        let first = fresh.driver_type();
+        assert_eq!(fresh.driver_type.get(), Some(&first));
     }
 }
