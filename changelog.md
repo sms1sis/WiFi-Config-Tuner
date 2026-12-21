@@ -1,3 +1,8 @@
+## v7.3.3
+
+### Packaging
+- Published as an immutable release for KernelSU Modules. Added module.yaml and updated the README.
+
 ## v7.3.2
 
 ### Fixes
