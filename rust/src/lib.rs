@@ -358,7 +358,11 @@ impl App {
         ]);
         Ok(format!(
             "{{\"status\":\"success\",\"device\":{},\"soc\":{},\"patch_source\":{},\"perf_params\":{},\"balanced_params\":{}}}",
-            json_string(if device.is_empty() { "unknown" } else { &device }),
+            json_string(if device.is_empty() {
+                "unknown"
+            } else {
+                &device
+            }),
             json_string(if soc.is_empty() { "unknown" } else { &soc }),
             json_string(&self.patch_source()),
             count("perf.patch"),
@@ -440,7 +444,9 @@ impl App {
             return Ok(format!(
                 "{{\"status\":\"builtin\",\"driver_type\":\"builtin\",\"driver_name\":{},\"message\":{}}}",
                 json_string(&name),
-                json_string(&format!("Built-in driver ({name}) cannot be reloaded at runtime. Config written — reboot required."))
+                json_string(&format!(
+                    "Built-in driver ({name}) cannot be reloaded at runtime. Config written — reboot required."
+                ))
             ));
         }
         if dtype == "unknown" {
@@ -488,7 +494,9 @@ impl App {
         Ok(format!(
             "{{\"status\":\"success\",\"driver_type\":\"modular\",\"driver_name\":{},\"message\":{}}}",
             json_string(&driver),
-            json_string(&format!("Driver {driver} reloaded on {bus} bus. Wi-Fi re-enabled."))
+            json_string(&format!(
+                "Driver {driver} reloaded on {bus} bus. Wi-Fi re-enabled."
+            ))
         ))
     }
 
@@ -2169,10 +2177,11 @@ mod tests {
         let tree = TestTree::new();
         let config = tree.config("key=original\n");
         let app = tree.app();
-        assert!(app
-            .snapshot_create("manual")
-            .unwrap()
-            .contains("\"status\":\"success\""));
+        assert!(
+            app.snapshot_create("manual")
+                .unwrap()
+                .contains("\"status\":\"success\"")
+        );
         fs::write(&config, "key=changed\n").unwrap();
         let listed = app.snapshot_list().unwrap();
         assert!(listed.contains("manual"));
@@ -2181,10 +2190,11 @@ mod tests {
         assert!(!rejected.success);
         assert!(rejected.body.contains("\"status\":\"error\""));
         assert!(rejected.body.contains("Invalid snapshot id."));
-        assert!(app
-            .snapshot_restore(&id)
-            .unwrap()
-            .contains("\"status\":\"success\""));
+        assert!(
+            app.snapshot_restore(&id)
+                .unwrap()
+                .contains("\"status\":\"success\"")
+        );
         assert_eq!(fs::read_to_string(config).unwrap(), "key=original\n");
     }
 
@@ -2206,10 +2216,11 @@ mod tests {
         fs::write(state.join("custom.patch"), "custom_key=changed\n").unwrap();
         fs::write(state.join("mode_status.txt"), "perf\n").unwrap();
 
-        assert!(app
-            .snapshot_restore(&id)
-            .unwrap()
-            .contains("\"status\":\"success\""));
+        assert!(
+            app.snapshot_restore(&id)
+                .unwrap()
+                .contains("\"status\":\"success\"")
+        );
         assert_eq!(fs::read_to_string(&config).unwrap(), "key=original\n");
         assert_eq!(
             fs::read_to_string(state.join("custom.patch")).unwrap(),
@@ -2219,9 +2230,11 @@ mod tests {
             fs::read_to_string(state.join("mode_status.txt")).unwrap(),
             "custom\n"
         );
-        assert!(fs::read_to_string(module.join("module.prop"))
-            .unwrap()
-            .contains("[🛠️ Custom]"));
+        assert!(
+            fs::read_to_string(module.join("module.prop"))
+                .unwrap()
+                .contains("[🛠️ Custom]")
+        );
     }
 
     #[test]
@@ -2236,10 +2249,11 @@ mod tests {
         assert_eq!(app.snapshot_records().unwrap().len(), SNAPSHOT_LIMIT);
         let id = app.snapshot_records().unwrap()[0].id.clone();
 
-        assert!(app
-            .snapshot_restore(&id)
-            .unwrap()
-            .contains("\"status\":\"success\""));
+        assert!(
+            app.snapshot_restore(&id)
+                .unwrap()
+                .contains("\"status\":\"success\"")
+        );
         assert_eq!(fs::read_to_string(&config).unwrap(), "key=0\n");
         assert_eq!(app.snapshot_records().unwrap().len(), SNAPSHOT_LIMIT);
     }
@@ -2285,9 +2299,11 @@ mod tests {
         assert!(config.with_file_name("config.ini.bak").is_file());
         assert!(fs::read_to_string(config).unwrap().contains("power=0"));
         assert!(tree.app().snapshot_records().unwrap().len() == 1);
-        assert!(fs::read_to_string(module.join("module.prop"))
-            .unwrap()
-            .contains("[⚡ Performance]"));
+        assert!(
+            fs::read_to_string(module.join("module.prop"))
+                .unwrap()
+                .contains("[⚡ Performance]")
+        );
     }
 
     #[test]
@@ -2303,9 +2319,11 @@ mod tests {
             fs::read_to_string(module.join("patch_source.txt")).unwrap(),
             "generic_qcom\n"
         );
-        assert!(fs::read_to_string(module.join("patch_dir.txt"))
-            .unwrap()
-            .contains("patches/generic_qcom"));
+        assert!(
+            fs::read_to_string(module.join("patch_dir.txt"))
+                .unwrap()
+                .contains("patches/generic_qcom")
+        );
     }
 
     #[test]
@@ -2377,10 +2395,11 @@ mod tests {
         fs::create_dir_all(tree.root.join("state")).unwrap();
         fs::write(tree.root.join("state/mode_status.txt"), "perf\n").unwrap();
 
-        assert!(tree
-            .app()
-            .run_action("boot_restore", None)
-            .contains("\"status\":\"success\""));
+        assert!(
+            tree.app()
+                .run_action("boot_restore", None)
+                .contains("\"status\":\"success\"")
+        );
         assert!(fs::read_to_string(config).unwrap().contains("power=0"));
     }
 
@@ -2465,7 +2484,7 @@ mod tests {
 
     #[test]
     fn gzip_text_is_decoded_in_process() {
-        use flate2::{write::GzEncoder, Compression};
+        use flate2::{Compression, write::GzEncoder};
         let tree = TestTree::new();
         let path = tree.root.join("config.gz");
         let mut encoder = GzEncoder::new(Vec::new(), Compression::default());

@@ -1,7 +1,8 @@
 [package]
 name = "wifi-config-tuner"
-version = "0.1.0"
-edition = "2021"
+version = "7.2.3"
+edition = "2024"
+rust-version = "1.85"
 
 [dependencies]
 # Pure-Rust inflate (miniz_oxide) for /proc/config.gz; no C toolchain needed.

@@ -63,5 +63,7 @@ fn configure_android_path() {
         "/vendor/bin".to_owned(),
     ];
     paths.extend(std::env::split_paths(&existing).map(|path| path.to_string_lossy().into_owned()));
-    std::env::set_var("PATH", paths.join(":"));
+    // SAFETY: called first thing in `main`, before any thread is spawned, so
+    // nothing can be reading the environment concurrently.
+    unsafe { std::env::set_var("PATH", paths.join(":")) };
 }

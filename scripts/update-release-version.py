@@ -59,6 +59,23 @@ def main() -> None:
     update_path.write_text(json.dumps(update, indent=2) + "\n")
     readme_path.write_text(readme)
 
+    # Keep the Rust crate in step with the module. Cargo.lock is edited too,
+    # because CI builds with --locked and would otherwise fail on a mismatch.
+    manifest_path = ROOT / "rust" / "Cargo.toml"
+    manifest, changed = re.subn(
+        r'(?m)^version = "\d+\.\d+\.\d+"$', f'version = "{version}"', manifest_path.read_text(), count=1
+    )
+    if changed != 1:
+        fail("could not find the version in rust/Cargo.toml")
+    lock_path = ROOT / "rust" / "Cargo.lock"
+    lock, changed = re.subn(
+        r'(name = "wifi-config-tuner"\nversion = )"\d+\.\d+\.\d+"', rf'\1"{version}"', lock_path.read_text(), count=1
+    )
+    if changed != 1:
+        fail("could not find wifi-config-tuner in rust/Cargo.lock")
+    manifest_path.write_text(manifest)
+    lock_path.write_text(lock)
+
 
 if __name__ == "__main__":
     main()
