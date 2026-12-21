@@ -26,6 +26,10 @@ const WPA_SOCKETS: [&str; 6] = [
     "/var/run/wpa_supplicant/wlan0",
 ];
 
+/// Persistent state (mode, snapshots, custom profile, boot log). Lives outside
+/// the module directory so it survives updates. `WCT_STATE_DIR` overrides it.
+pub const DEFAULT_STATE_DIR: &str = "/data/adb/wcs";
+
 /// Result of one backend action.
 #[derive(Clone, Debug)]
 pub struct Response {
@@ -52,7 +56,7 @@ impl App {
         };
         let state_dir = std::env::var_os("WCT_STATE_DIR")
             .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("/data/adb/wcs"));
+            .unwrap_or_else(|| PathBuf::from(DEFAULT_STATE_DIR));
         Ok(Self {
             module_dir,
             state_dir,

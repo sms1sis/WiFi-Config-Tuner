@@ -37,18 +37,13 @@ fn main() -> ExitCode {
         .get(1)
         .map(|value| value.to_string_lossy().into_owned());
 
-    let module_dir = std::env::var_os("WCT_MODDIR")
-        .map(std::path::PathBuf::from)
-        .or_else(|| {
-            std::env::current_exe()
-                .ok()
-                .and_then(|path| path.parent().map(Path::to_path_buf))
-        })
-        .unwrap_or_else(|| Path::new(".").to_path_buf());
-    let state_dir = std::env::var_os("WCT_STATE_DIR")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| Path::new("/data/adb/wcs").to_path_buf());
-    let app = wifi_config_tuner::App::new(module_dir, state_dir);
+    let app = match wifi_config_tuner::App::from_environment() {
+        Ok(app) => app,
+        Err(error) => {
+            eprintln!("wct-backend: cannot locate module directory: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
     let response = app.execute(&action, argument.as_deref());
     println!("{}", response.body);
     if response.success {
