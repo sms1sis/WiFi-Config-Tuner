@@ -9,4 +9,11 @@ export WCT_MODDIR WCT_STATE_DIR
 
 mkdir -p "$WCT_STATE_DIR"
 chmod +x "$MODDIR/backend.sh" "$MODDIR/wct-backend"
-"$MODDIR/wct-backend" boot_restore >> "$WCT_STATE_DIR/boot_restore.log" 2>&1
+LOG="$WCT_STATE_DIR/boot_restore.log"
+# The log is appended to on every boot; keep it from growing without bound by
+# trimming it to its last 200 lines once it passes 64 KiB.
+if [ -f "$LOG" ] && [ "$(wc -c < "$LOG")" -gt 65536 ]; then
+    tail -n 200 "$LOG" > "$LOG.tmp" && mv "$LOG.tmp" "$LOG"
+fi
+
+"$MODDIR/wct-backend" boot_restore >> "$LOG" 2>&1
