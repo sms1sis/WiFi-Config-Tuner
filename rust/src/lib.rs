@@ -1,7 +1,9 @@
 use std::cell::OnceCell;
-use std::collections::{HashMap, HashSet};
-use std::fs::{self, OpenOptions};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
+#[cfg(unix)]
+use std::os::fd::AsRawFd;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -97,6 +99,14 @@ impl App {
     }
 
     fn dispatch(&self, action: &str, arg: &str) -> io::Result<String> {
+        // One writer at a time: boot restore and WebUI actions are separate
+        // processes. The lock is released when the file is closed.
+        let _lock = match action {
+            "boot_restore" | "apply_mode" | "apply_custom" | "reapply_custom" | "write_config"
+            | "restore_backup" | "snapshot_create" | "snapshot_restore" | "snapshot_delete"
+            | "sync_description" | "soft_reset" => Some(self.lock()?),
+            _ => None,
+        };
         match action {
             "prepare_install" => self.prepare_install(),
             "boot_restore" => self.boot_restore(),
@@ -125,6 +135,27 @@ impl App {
             "get_debug_info_json" => self.get_debug_info_json(),
             _ => Err(io::Error::other(format!("Unknown action: {action}"))),
         }
+    }
+
+    fn lock(&self) -> io::Result<File> {
+        fs::create_dir_all(&self.state_dir)?;
+        let file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.state_dir.join("lock"))?;
+        #[cfg(unix)]
+        {
+            // std's File::lock needs a newer Rust than our minimum (1.85).
+            unsafe extern "C" {
+                fn flock(fd: i32, operation: i32) -> i32;
+            }
+            const LOCK_EX: i32 = 2;
+            // SAFETY: the descriptor stays open for the duration of the call.
+            if unsafe { flock(file.as_raw_fd(), LOCK_EX) } != 0 {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        Ok(file)
     }
 
     fn mode_file(&self) -> PathBuf {
@@ -168,10 +199,10 @@ impl App {
         [
             "/vendor/etc/wifi/WCNSS_qcom_cfg.ini",
             "/system/vendor/etc/wifi/WCNSS_qcom_cfg.ini",
-            "/data/vendor/wifi/WCNSS_qcom_cfg.ini",
             "/odm/vendor/etc/wifi/WCNSS_qcom_cfg.ini",
             "/product/vendor/etc/wifi/WCNSS_qcom_cfg.ini",
             "/etc/wifi/WCNSS_qcom_cfg.ini",
+            "/data/vendor/wifi/WCNSS_qcom_cfg.ini",
         ]
         .iter()
         .map(PathBuf::from)
@@ -249,7 +280,12 @@ impl App {
         )?;
 
         let config_source = self.find_stock_config();
-        if let Some(source) = config_source.as_ref() {
+        // A module can only overlay system partitions. A config under /data is
+        // edited where it is, so nothing is copied for it.
+        if let Some(source) = config_source
+            .as_ref()
+            .filter(|source| !source.starts_with("/data"))
+        {
             let relative = source
                 .strip_prefix("/")
                 .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid config path"))?;
@@ -287,10 +323,10 @@ impl App {
         [
             "/vendor/etc/wifi/WCNSS_qcom_cfg.ini",
             "/system/vendor/etc/wifi/WCNSS_qcom_cfg.ini",
-            "/data/vendor/wifi/WCNSS_qcom_cfg.ini",
             "/odm/vendor/etc/wifi/WCNSS_qcom_cfg.ini",
             "/product/vendor/etc/wifi/WCNSS_qcom_cfg.ini",
             "/etc/wifi/WCNSS_qcom_cfg.ini",
+            "/data/vendor/wifi/WCNSS_qcom_cfg.ini",
         ]
         .iter()
         .map(PathBuf::from)
@@ -726,7 +762,8 @@ impl App {
                 patch_file.display()
             )));
         }
-        let count = apply_patch(&config, &patch_file)?;
+        let patch = fs::read(&patch_file)?;
+        let count = self.apply_from_stock(&config, &patch)?;
         sync_filesystems();
         atomic_write(&self.mode_file(), format!("{mode}\n").as_bytes())?;
         self.sync_description()?;
@@ -737,6 +774,40 @@ impl App {
             json_string(&dname),
             json_string(&self.patch_source())
         ))
+    }
+
+    /// Apply `patch` so that profiles replace each other instead of stacking:
+    /// every key that any profile manages goes back to its stock line first.
+    /// Keys no profile touches (manual edits) are left as they are.
+    fn apply_from_stock(&self, config: &Path, patch: &[u8]) -> io::Result<usize> {
+        let mut managed: HashSet<String> = HashSet::new();
+        let mut sources = vec![self.custom_patch_file()];
+        if let Some(dir) = self.resolve_patch_dir() {
+            sources.push(dir.join("perf.patch"));
+            sources.push(dir.join("balanced.patch"));
+        }
+        for source in sources {
+            if let Ok(content) = fs::read(source) {
+                managed.extend(parse_patch(&String::from_utf8_lossy(&content)).0);
+            }
+        }
+        let stock = fs::read(append_suffix(config, ".bak"))?;
+        let current = fs::read(config)?;
+        let base = reset_keys(
+            &String::from_utf8_lossy(&current),
+            &String::from_utf8_lossy(&stock),
+            &managed,
+        );
+        let (keys, values) = parse_patch(&String::from_utf8_lossy(patch));
+        let output = rewrite_config(&base, &keys, &values);
+        if output.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "patch produced an empty config",
+            ));
+        }
+        atomic_write(config, output.as_bytes())?;
+        Ok(values.len())
     }
 
     fn snapshot_create(&self, label: &str) -> io::Result<String> {
@@ -968,8 +1039,8 @@ impl App {
         };
         backup_once(&config)?;
         self.create_snapshot("auto: before custom", &self.saved_mode(), &config)?;
+        let count = self.apply_from_stock(&config, &patch)?;
         atomic_write(&self.custom_patch_file(), &patch)?;
-        let count = apply_patch_content(&config, &patch)?;
         sync_filesystems();
         atomic_write(&self.mode_file(), b"custom\n")?;
         self.sync_description()?;
@@ -997,7 +1068,8 @@ impl App {
             Ok(patch) if !patch.is_empty() => patch,
             _ => return Err(io::Error::other("Nothing to reapply.")),
         };
-        apply_patch_content(&config, &patch)?;
+        backup_once(&config)?;
+        self.apply_from_stock(&config, &patch)?;
         sync_filesystems();
         self.sync_description()?;
         Ok(json_status("success", "Custom profile re-applied."))
@@ -1279,6 +1351,41 @@ fn parse_patch(patch: &str) -> (Vec<String>, HashMap<String, String>) {
         values.insert(key.to_owned(), value.to_owned());
     }
     (keys, values)
+}
+
+/// The key a config line sets, including commented-out settings.
+fn line_key(line: &str) -> Option<String> {
+    let candidate = line.trim_start_matches(|c: char| c == '#' || c.is_ascii_whitespace());
+    let (raw_key, _) = candidate.split_once('=')?;
+    Some(
+        raw_key
+            .chars()
+            .filter(|c| !c.is_ascii_whitespace())
+            .collect(),
+    )
+}
+
+/// Put every line for a key in `keys` back to what `stock` has, and drop the
+/// lines `stock` does not have.
+fn reset_keys(config: &str, stock: &str, keys: &HashSet<String>) -> String {
+    let mut originals: HashMap<String, VecDeque<&str>> = HashMap::new();
+    for line in stock.lines() {
+        if let Some(key) = line_key(line).filter(|key| keys.contains(key)) {
+            originals.entry(key).or_default().push_back(line);
+        }
+    }
+    let mut output = String::new();
+    for line in config.lines() {
+        let line = match line_key(line).filter(|key| keys.contains(key)) {
+            Some(key) => originals.get_mut(&key).and_then(VecDeque::pop_front),
+            None => Some(line),
+        };
+        if let Some(line) = line {
+            output.push_str(line);
+            output.push('\n');
+        }
+    }
+    output
 }
 
 fn rewrite_config(config: &str, keys: &[String], values: &HashMap<String, String>) -> String {
@@ -2086,6 +2193,36 @@ fn base64_decode(input: &str) -> Result<Vec<u8>, ()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn profiles_replace_each_other_and_keep_manual_edits() {
+        let tree = TestTree::new();
+        let app = tree.app();
+        let config = tree.config("a=0\n#b=0\nmine=1\nEND\n");
+        fs::write(
+            config.with_file_name("config.ini.bak"),
+            "a=0\n#b=0\nmine=0\nEND\n",
+        )
+        .unwrap();
+        app.apply_from_stock(&config, b"a=1\n").unwrap();
+        fs::write(
+            app.custom_patch_file()
+                .parent()
+                .map(|dir| {
+                    fs::create_dir_all(dir).unwrap();
+                    app.custom_patch_file()
+                })
+                .unwrap(),
+            "a=1\nb=1\nc=1\n",
+        )
+        .unwrap();
+        app.apply_from_stock(&config, b"a=1\nb=1\nc=1\n").unwrap();
+        app.apply_from_stock(&config, b"a=2\n").unwrap();
+        assert_eq!(
+            fs::read_to_string(&config).unwrap(),
+            "a=2\n#b=0\nmine=1\nEND\n"
+        );
+    }
     use std::fs;
     use std::time::Instant;
 

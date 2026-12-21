@@ -1,6 +1,12 @@
 ## v7.3.1
 
 ### Fixes
+- Switching profiles no longer leaves settings from the previous one behind. Manual edits to keys no profile manages are kept.
+- The installer warns when the ROM has changed since the stock config was saved.
+- A config found only under `/data` is edited in place instead of being overlaid.
+- Boot restore and WebUI actions can no longer write at the same time.
+- The WebUI no longer freezes while a backend command runs.
+- Release commits now include `Cargo.toml` and `Cargo.lock`; GitHub Actions updated.
 - Updating no longer asks for a profile again: the saved one is detected and re-applied, and the original stock backup is carried over.
 
 ## v7.3.0 - Reliability

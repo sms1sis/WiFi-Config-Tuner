@@ -73,8 +73,13 @@ case "$PATCH_SOURCE" in
 esac
 
 if [ -n "$CONFIG_SRC" ]; then
-    ui_print "- Config  : Imported from $CONFIG_SRC ✓"
-    ui_print "- Overlay : $MODPATH/system/${CONFIG_SRC#/}"
+    case "$CONFIG_SRC" in
+        /data/*) ui_print "- Config  : $CONFIG_SRC (edited in place) ✓" ;;
+        *)
+            ui_print "- Config  : Imported from $CONFIG_SRC ✓"
+            ui_print "- Overlay : $MODPATH/system/${CONFIG_SRC#/}"
+            ;;
+    esac
 else
     ui_print "! Warning : WCNSS_qcom_cfg.ini not found on this device."
     ui_print "! Tuning features will be unavailable until config is found."
@@ -91,8 +96,20 @@ esac
 
 # During an update the old overlay is still mounted, so the config imported
 # above may already be patched. Carry the old stock backup across.
-if [ -n "$CONFIG_SRC" ]; then
-    OLD_BAK="/data/adb/modules/wifi_config_tuner/system/${CONFIG_SRC#/}.bak"
+OLD_MODULE=/data/adb/modules/wifi_config_tuner
+
+# Remember which ROM the stock backup came from. If the ROM has changed, keep
+# the old fingerprint (so this warning repeats) and say how to refresh it.
+ROM_NOW=$(getprop ro.build.fingerprint)
+ROM_OLD=$(cat "$OLD_MODULE/rom_fingerprint.txt" 2>/dev/null)
+printf '%s\n' "${ROM_OLD:-$ROM_NOW}" > "$MODPATH/rom_fingerprint.txt"
+if [ -n "$ROM_OLD" ] && [ "$ROM_OLD" != "$ROM_NOW" ]; then
+    ui_print "! ROM changed since the stock config was saved."
+    ui_print "! Remove this module, reboot, then install it again."
+fi
+
+if [ -n "$CONFIG_SRC" ] && [ "${CONFIG_SRC#/data/}" = "$CONFIG_SRC" ]; then
+    OLD_BAK="$OLD_MODULE/system/${CONFIG_SRC#/}.bak"
     NEW_CFG="$MODPATH/system/${CONFIG_SRC#/}"
     if [ -f "$OLD_BAK" ]; then
         cp "$OLD_BAK" "$NEW_CFG.bak"
