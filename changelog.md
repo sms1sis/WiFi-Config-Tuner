@@ -1,3 +1,32 @@
+## v7.3.0 - Reliability
+
+### Fixes
+- **A failed driver reload can no longer leave Wi-Fi off.** `soft_reset` retries the driver bind and always re-enables Wi-Fi, reporting the error if the reload failed.
+- **Action failures are reported reliably.** The backend returns a typed success/failure result instead of searching the JSON text for `"status":"error"`, so the exit code is correct even when a snapshot label contains that text.
+- **`dumpsys wifi` gets a 6s timeout** (other helpers keep 2s). If the fallback is cut off and no signal data is found, the stats response includes `"warning":"dumpsys_timeout"`.
+
+### Packaging
+- The crate version now matches the module version, and the release script bumps `rust/Cargo.toml` and `Cargo.lock` together with `module.prop`.
+
+### Backend
+- `/proc/config.gz` is decoded in-process (new `flate2` dependency, pure Rust) instead of running `zcat`, so driver detection no longer depends on a `zcat` binary.
+- The driver type is detected once per run instead of up to three times per action.
+- Module and state directories are resolved in one place; `service.sh` now exports the same `WCT_MODDIR` / `WCT_STATE_DIR` variables the backend reads (it previously set an unused `WCS_STATE_DIR`).
+- Rust edition 2024, minimum Rust 1.85.
+
+### Installer and boot
+- The volume-key profile picker falls back to the root manager's busybox `timeout` when the ROM has none, instead of silently skipping the prompt.
+- `boot_restore.log` is trimmed to its last 200 lines once it passes 64 KiB.
+
+### WebUI
+- Fonts (Orbitron, Inter, Share Tech Mono) are bundled in `webroot/fonts`, so the UI renders correctly with no network and makes no request to Google.
+- Inline `onclick`/`oninput`/`onchange` handlers were replaced with delegated `data-*` events, and the confirm dialog renders text only (a snapshot label such as `<img onerror=…>` is shown literally).
+
+### Tooling
+- CI now also runs `cargo fmt --check`, `clippy -D warnings` and shellcheck on every push and pull request; Dependabot tracks GitHub Actions and the Rust dependency.
+
+---
+
 ## v7.2.4 - 32-bit support and Custom Profile Builder fix
 
 ### Fixes
