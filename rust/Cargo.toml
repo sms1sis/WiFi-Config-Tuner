@@ -3,6 +3,10 @@ name = "wifi-config-tuner"
 version = "0.1.0"
 edition = "2021"
 
+[dependencies]
+# Pure-Rust inflate (miniz_oxide) for /proc/config.gz; no C toolchain needed.
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+
 [[bin]]
 name = "wct-backend"
 path = "src/main.rs"

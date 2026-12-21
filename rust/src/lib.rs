@@ -336,7 +336,7 @@ impl App {
                 _ => None,
             };
             if let Some(key) = key {
-                let config = command_output("zcat", &["/proc/config.gz"]);
+                let config = kernel_config();
                 if config.lines().any(|line| line == format!("{key}=y")) {
                     return "builtin".to_owned();
                 }
@@ -557,7 +557,7 @@ impl App {
         let dtype = self.driver_type();
         let device = Path::new(WLAN_DEVICE);
         let subsystem = symlink_basename(&device.join("subsystem"));
-        let config = command_output("zcat", &["/proc/config.gz"]);
+        let config = kernel_config();
         let kconf_wlan = config
             .lines()
             .find(|line| line.starts_with("CONFIG_WLAN="))
@@ -1581,6 +1581,26 @@ fn run_command(command: &str, args: &[&str]) -> io::Result<Output> {
     }
 }
 
+const KERNEL_CONFIG_GZ: &str = "/proc/config.gz";
+
+/// The running kernel's configuration (decompressed `/proc/config.gz`), or an
+/// empty string when it is not exposed. Decoded in-process, so there is no
+/// dependency on a `zcat` binary and no extra process or timeout.
+fn kernel_config() -> String {
+    read_gzip_text(Path::new(KERNEL_CONFIG_GZ))
+}
+
+fn read_gzip_text(path: &Path) -> String {
+    let Ok(file) = fs::File::open(path) else {
+        return String::new();
+    };
+    let mut bytes = Vec::new();
+    match flate2::read::GzDecoder::new(file).read_to_end(&mut bytes) {
+        Ok(_) => String::from_utf8_lossy(&bytes).into_owned(),
+        Err(_) => String::new(),
+    }
+}
+
 fn command_output(command: &str, args: &[&str]) -> String {
     run_command(command, args)
         .ok()
@@ -2405,5 +2425,24 @@ mod tests {
         let created = app.execute("snapshot_create", Some(label));
         assert!(created.success, "{}", created.body);
         assert!(app.execute("snapshot_list", None).success);
+    }
+
+    #[test]
+    fn gzip_text_is_decoded_in_process() {
+        use flate2::{write::GzEncoder, Compression};
+        let tree = TestTree::new();
+        let path = tree.root.join("config.gz");
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+        encoder
+            .write_all(b"CONFIG_WLAN=y\nCONFIG_ATH10K=m\n")
+            .unwrap();
+        fs::write(&path, encoder.finish().unwrap()).unwrap();
+        let text = read_gzip_text(&path);
+        assert!(text.lines().any(|line| line == "CONFIG_WLAN=y"));
+        assert!(text.lines().any(|line| line == "CONFIG_ATH10K=m"));
+
+        fs::write(&path, b"not gzip data").unwrap();
+        assert_eq!(read_gzip_text(&path), "");
+        assert_eq!(read_gzip_text(&tree.root.join("missing.gz")), "");
     }
 }
