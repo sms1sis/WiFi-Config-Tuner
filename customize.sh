@@ -121,6 +121,20 @@ if [ -n "$CONFIG_SRC" ] && [ "${CONFIG_SRC#/data/}" = "$CONFIG_SRC" ]; then
     fi
 fi
 
+# A saved profile only counts during an update. If the old module is gone or
+# marked for removal, this is a fresh install: forget the profile, or boot
+# restore would bring it back. Snapshots are kept.
+# (wifi_config_switcher is the module id used before v7.0.0.)
+KEEP_PROFILE=0
+for old in wifi_config_tuner wifi_config_switcher; do
+    dir="/data/adb/modules/$old"
+    [ -d "$dir" ] && [ ! -e "$dir/remove" ] && KEEP_PROFILE=1
+done
+if [ "$KEEP_PROFILE" = "0" ]; then
+    rm -f /data/adb/wcs/mode_status.txt /data/adb/wcs/custom.patch
+    SAVED_MODE=
+fi
+
 # ---------------------------------------------------------------------------
 # 4. Permissions
 # ---------------------------------------------------------------------------
