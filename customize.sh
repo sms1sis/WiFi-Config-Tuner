@@ -81,6 +81,30 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+# Update detection: the saved profile lives outside the module directory.
+# ---------------------------------------------------------------------------
+SAVED_MODE=$(cat /data/adb/wcs/mode_status.txt 2>/dev/null)
+case "$SAVED_MODE" in
+    stock|balanced|perf|custom) ;;
+    *) SAVED_MODE= ;;
+esac
+
+# During an update the old overlay is still mounted, so the config imported
+# above may already be patched. Carry the old stock backup across.
+if [ -n "$CONFIG_SRC" ]; then
+    OLD_BAK="/data/adb/modules/wifi_config_tuner/system/${CONFIG_SRC#/}.bak"
+    NEW_CFG="$MODPATH/system/${CONFIG_SRC#/}"
+    if [ -f "$OLD_BAK" ]; then
+        cp "$OLD_BAK" "$NEW_CFG.bak"
+        # A saved profile is re-applied below, so start it from stock.
+        case "$SAVED_MODE" in
+            balanced|perf|custom) cp "$OLD_BAK" "$NEW_CFG" ;;
+        esac
+        chmod 644 "$NEW_CFG" "$NEW_CFG.bak"
+    fi
+fi
+
+# ---------------------------------------------------------------------------
 # 4. Permissions
 # ---------------------------------------------------------------------------
 chmod +x "$MODPATH/backend.sh" "$MODPATH/wct-backend"
@@ -108,7 +132,16 @@ fi
 [ -n "$TIMEOUT_CMD" ] || CAN_PROMPT=0
 ls /dev/input/event* >/dev/null 2>&1 || CAN_PROMPT=0
 
-if [ "$CAN_PROMPT" = "1" ] && [ -f "$PATCH_DIR/perf.patch" ] && [ -f "$PATCH_DIR/balanced.patch" ]; then
+if [ -n "$SAVED_MODE" ]; then
+    ui_print "- Previous profile found: $SAVED_MODE (skipping selection)"
+    if [ "$SAVED_MODE" != "stock" ]; then
+        if sh "$MODPATH/backend.sh" boot_restore >/dev/null 2>&1; then
+            ui_print "  Re-applied"
+        else
+            ui_print "! Could not re-apply it now; check the app after reboot"
+        fi
+    fi
+elif [ "$CAN_PROMPT" = "1" ] && [ -f "$PATCH_DIR/perf.patch" ] && [ -f "$PATCH_DIR/balanced.patch" ]; then
     ui_print " "
     ui_print "- Select an initial profile:"
     ui_print "  Volume Down = next option, Volume Up = confirm"

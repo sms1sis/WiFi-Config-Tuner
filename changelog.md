@@ -1,3 +1,8 @@
+## v7.3.1
+
+### Fixes
+- Updating no longer asks for a profile again: the saved one is detected and re-applied, and the original stock backup is carried over.
+
 ## v7.3.0 - Reliability
 
 ### Fixes
@@ -19,8 +24,7 @@
 - `boot_restore.log` is trimmed to its last 200 lines once it passes 64 KiB.
 
 ### WebUI
-- Edge-to-edge layout. The background now extends behind the notch and navigation bar on managers that support insets.css (no more grey strips), while
-  pages, the bottom nav and dialogs stay clear of the system bars.
+- **Edge-to-edge layout.** The background now extends behind the notch and navigation bar on managers that support `insets.css` (no more grey strips), while pages, the bottom nav and dialogs stay clear of the system bars.
 - Fonts (Orbitron, Inter, Share Tech Mono) are bundled in `webroot/fonts`, so the UI renders correctly with no network and makes no request to Google.
 - Inline `onclick`/`oninput`/`onchange` handlers were replaced with delegated `data-*` events, and the confirm dialog renders text only (a snapshot label such as `<img onerror=…>` is shown literally).
 
