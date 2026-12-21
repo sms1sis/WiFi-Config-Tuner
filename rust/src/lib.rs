@@ -13,6 +13,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 static TEMP_FILE_SEQUENCE: AtomicUsize = AtomicUsize::new(0);
 const SNAPSHOT_LIMIT: usize = 20;
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(2);
+/// `dumpsys wifi` routinely takes several seconds on a busy device, so it gets
+/// a longer budget than the quick property and sysfs helpers.
+const DUMPSYS_TIMEOUT: Duration = Duration::from_secs(6);
 /// Pause between the disable / unbind / bind / enable steps of a driver reload.
 const REBIND_SETTLE: Duration = Duration::from_secs(1);
 /// How many times a failing `bind` write is retried before giving up.
@@ -368,13 +371,16 @@ impl App {
         let mut speed = "--".to_owned();
         let mut freq = "--".to_owned();
         let mut ssid = "--".to_owned();
+        let mut dumpsys_timed_out = false;
 
         let wifi = command_output("cmd", &["wifi", "status"]);
         if let Some(line) = wifi.lines().find(|line| line.starts_with("WifiInfo:")) {
             parse_wifi_info(line, &mut rssi, &mut speed, &mut freq, &mut ssid);
         }
         if rssi == "--" {
-            let dump = command_output("dumpsys", &["wifi"]);
+            let (dump, timed_out) =
+                command_output_with_timeout("dumpsys", &["wifi"], DUMPSYS_TIMEOUT);
+            dumpsys_timed_out = timed_out;
             if let Some(line) = dump
                 .lines()
                 .find(|line| line.contains("mWifiInfo") || line.contains("mConnectionInfo"))
@@ -411,8 +417,15 @@ impl App {
                 ssid = key_value(&status, "ssid").unwrap_or(ssid);
             }
         }
+        // Only present when the fallback query was cut off, so callers can tell
+        // "not connected" from "dumpsys was too slow".
+        let warning = if dumpsys_timed_out && rssi == "--" {
+            ",\"warning\":\"dumpsys_timeout\""
+        } else {
+            ""
+        };
         format!(
-            "{{\"rssi\":{},\"speed\":{},\"freq\":{},\"ssid\":{}}}",
+            "{{\"rssi\":{},\"speed\":{},\"freq\":{},\"ssid\":{}{warning}}}",
             json_string(&rssi),
             json_string(&speed),
             json_string(&freq),
@@ -1189,7 +1202,7 @@ impl App {
             .find(|line| line.contains("WifiInfo:"))
             .map(str::to_owned);
         if connection.is_none() {
-            let dumpsys = command_output("dumpsys", &["wifi"]);
+            let (dumpsys, _) = command_output_with_timeout("dumpsys", &["wifi"], DUMPSYS_TIMEOUT);
             connection = dumpsys
                 .lines()
                 .find(|line| line.contains("mWifiInfo") || line.contains("WifiInfo"))
@@ -1446,6 +1459,10 @@ fn command_exists(command: &str) -> bool {
 }
 
 fn run_command(command: &str, args: &[&str]) -> io::Result<Output> {
+    run_command_with_timeout(command, args, COMMAND_TIMEOUT)
+}
+
+fn run_command_with_timeout(command: &str, args: &[&str], timeout: Duration) -> io::Result<Output> {
     let mut child = Command::new(command)
         .args(args)
         .stdin(Stdio::null())
@@ -1484,7 +1501,7 @@ fn run_command(command: &str, args: &[&str]) -> io::Result<Output> {
                     stderr,
                 });
             }
-            Ok(None) if started.elapsed() < COMMAND_TIMEOUT => {
+            Ok(None) if started.elapsed() < timeout => {
                 thread::sleep(Duration::from_millis(20));
             }
             Ok(None) => {
@@ -1494,7 +1511,7 @@ fn run_command(command: &str, args: &[&str]) -> io::Result<Output> {
                 let _ = stderr_reader.join();
                 return Err(io::Error::new(
                     io::ErrorKind::TimedOut,
-                    format!("command {command} exceeded {COMMAND_TIMEOUT:?}"),
+                    format!("command {command} exceeded {timeout:?}"),
                 ));
             }
             Err(error) => {
@@ -1614,6 +1631,18 @@ fn command_output(command: &str, args: &[&str]) -> String {
         .filter(|output| output.status.success())
         .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
         .unwrap_or_default()
+}
+
+/// Like `command_output`, but with an explicit timeout, and it says whether
+/// the command was killed for exceeding it.
+fn command_output_with_timeout(command: &str, args: &[&str], timeout: Duration) -> (String, bool) {
+    match run_command_with_timeout(command, args, timeout) {
+        Ok(output) if output.status.success() => {
+            (String::from_utf8_lossy(&output.stdout).into_owned(), false)
+        }
+        Ok(_) => (String::new(), false),
+        Err(error) => (String::new(), error.kind() == io::ErrorKind::TimedOut),
+    }
 }
 
 fn getprop(name: &str) -> String {
@@ -2464,5 +2493,20 @@ mod tests {
         assert!(fresh.driver_type.get().is_none());
         let first = fresh.driver_type();
         assert_eq!(fresh.driver_type.get(), Some(&first));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn timeout_is_reported_and_configurable() {
+        let (text, timed_out) =
+            command_output_with_timeout("sleep", &["10"], Duration::from_millis(100));
+        assert!(text.is_empty());
+        assert!(timed_out);
+        let (text, timed_out) =
+            command_output_with_timeout("echo", &["hi"], Duration::from_secs(2));
+        assert_eq!(text.trim(), "hi");
+        assert!(!timed_out);
+        let (_, timed_out) = command_output_with_timeout("false", &[], Duration::from_secs(2));
+        assert!(!timed_out);
     }
 }
