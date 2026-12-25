@@ -44,7 +44,7 @@ All changes are **systemless** — the module overlays your vendor Wi-Fi config 
 | Tuning area | What the module changes |
 |---|---|
 | **Channel bonding** | Enables 40 MHz bonding on 2.4 GHz and 5 GHz where the selected patch supports it, using keys such as `gChannelBondingMode24GHz` and `gChannelBondingMode5GHz`. |
-| **TX power / regional cap tuning** | Raises or tunes the driver-level 2.4 GHz and 5 GHz TX-power values (`TxPower2g`, `TxPower5g`) or the chipset-wide cap (`gTxPowerCap`) within the device profile's tested limits. This is not a regional-regulatory bypass: the module does not modify country-code or operating-system regulatory databases, and local legal limits still apply. |
+| **TX power / regional cap tuning** | Raises or removes driver-level 2.4 GHz and 5 GHz TX-power limits (`TxPower2g`, `TxPower5g`) or chipset-wide caps (`gTxPowerCap`) where supported by the selected profile. Any changes beyond local regulatory limits are made at the user's own risk; the module and its maintainers are not responsible for how the tuned configuration is used. |
 | **Power saving** | Disables BMPS, IMPS and idle inactivity limits in Performance mode; Balanced mode restores the moderate power-saving defaults. |
 | **Roaming and scanning** | Disables or reduces background roam scanning in Performance mode and tunes scan/rescan thresholds on supported patches. |
 | **QoS and traffic handling** | Enables WMM and AMPDUPS where supported, tunes MCS/aggregation values, and adjusts multicast/broadcast filtering to reduce latency or packet loss. |
