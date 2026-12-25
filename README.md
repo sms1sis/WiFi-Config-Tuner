@@ -39,6 +39,21 @@ All changes are **systemless** — the module overlays your vendor Wi-Fi config 
 
 ---
 
+## Most-Used Tuning
+
+| Tuning area | What the module changes |
+|---|---|
+| **Channel bonding** | Enables 40 MHz bonding on 2.4 GHz and 5 GHz where the selected patch supports it, using keys such as `gChannelBondingMode24GHz` and `gChannelBondingMode5GHz`. |
+| **TX power / regional cap tuning** | Raises or tunes the driver-level 2.4 GHz and 5 GHz TX-power values (`TxPower2g`, `TxPower5g`) or the chipset-wide cap (`gTxPowerCap`) within the device profile's tested limits. This is not a regional-regulatory bypass: the module does not modify country-code or operating-system regulatory databases, and local legal limits still apply. |
+| **Power saving** | Disables BMPS, IMPS and idle inactivity limits in Performance mode; Balanced mode restores the moderate power-saving defaults. |
+| **Roaming and scanning** | Disables or reduces background roam scanning in Performance mode and tunes scan/rescan thresholds on supported patches. |
+| **QoS and traffic handling** | Enables WMM and AMPDUPS where supported, tunes MCS/aggregation values, and adjusts multicast/broadcast filtering to reduce latency or packet loss. |
+| **Per-key custom tuning** | The Custom Profile Builder lets you enable only the TX-power, bonding, power-saving, inactivity or roaming keys you want; untouched settings remain as-is. |
+
+The exact keys applied depend on the matched device or SoC profile. Unsupported keys are left out or replaced by the nearest compatible setting for that driver, while **Stock** restores the original backup unchanged.
+
+---
+
 ## Requirements
 
 - Android device with a **Qualcomm Wi-Fi chipset** (WCN36xx / WCN39xx / QCA family)
