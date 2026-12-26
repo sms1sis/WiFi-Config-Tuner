@@ -4,7 +4,8 @@
 - **Detect modular Wi-Fi drivers on `icnss2` / `cnss2` platforms.** Checks live loaded modules in `/proc/modules` and `/sys/module/<name>/sections/` before falling back to platform glue driver classification, and reports the loaded module name instead of `icnss2` / `unknown`.
 - **Expanded Wi-Fi module matching.** Added `wlan`, `qca_cld2_wlan`, `qca_cld3_*` SoC variants, `qcawlan`, `ath10k_*`, `ath11k_*`, `ath12k`, and `mt792*`/`mt76*` prefixes while keeping platform glue drivers (`icnss`, `icnss2`, `cnss`, `cnss2`, `wlan_platform`) excluded.
 - **Safe reload on platform glue kernels.** Instead of unbinding `icnss2` (which can panic/reboot), `reload_driver` now locates the matching `.ko` across `/vendor/lib/modules`, `/vendor_dlkm/lib/modules`, `/odm/lib/modules`, `/system_dlkm/lib/modules`, `/system/lib/modules`, `/system/vendor/lib/modules`, `/data/local/tmp`, and `/data/adb/modules/*/` and reloads it via `rmmod` / `insmod` (aborting safely before unloading if no `.ko` is found).
-- Added unit tests for Wi-Fi module detection and `/proc/modules` + `/sys/module/*/sections/` lookup.
+- **Refresh bind-mounted `WCNSS_qcom_cfg.ini` after updates.** When a root manager bind-mounts the overlay file (e.g. `magic_mount_rs`), `atomic_write` replaces the module file with a new inode while the mount stays pinned to the old unlinked inode. The backend now re-binds the live path read-only after config writes and before `soft_reset`, so driver reloads immediately read the new profile without rebooting.
+- Added unit tests for Wi-Fi module detection, `/proc/modules` + `/sys/module/*/sections/` lookup, and `/proc/mounts` bind-mount detection.
 
 ## v7.3.3
 

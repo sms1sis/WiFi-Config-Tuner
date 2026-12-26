@@ -478,6 +478,44 @@ impl App {
         )
     }
 
+    fn live_config_target(&self) -> Option<PathBuf> {
+        let relative = fs::read_to_string(self.module_dir.join("config_rel_path.txt")).ok()?;
+        let relative = relative.trim().trim_start_matches('/');
+        if relative.is_empty()
+            || Path::new(relative)
+                .components()
+                .any(|component| component == std::path::Component::ParentDir)
+        {
+            return None;
+        }
+        Some(PathBuf::from("/").join(relative))
+    }
+
+    /// When a root manager bind-mounts an overlay file (e.g. `magic_mount_rs`),
+    /// `atomic_write` replaces the module file with a new inode while the mount
+    /// stays pinned to the old unlinked inode until reboot. Re-bind the live
+    /// path to the new inode so driver reloads immediately read the new config.
+    fn refresh_config_bind_mount(&self, config: &Path) {
+        if !config.starts_with(&self.module_dir) {
+            return;
+        }
+        let Some(target) = self.live_config_target() else {
+            return;
+        };
+        let mounts = fs::read_to_string("/proc/mounts").unwrap_or_default();
+        let target_str = target.to_string_lossy();
+        if !is_path_mountpoint(&mounts, &target_str) {
+            return;
+        }
+        let source_str = config.to_string_lossy();
+        let _ = run_command("umount", &["-l", &target_str]);
+        if let Ok(output) = run_command("mount", &["-o", "bind", &source_str, &target_str])
+            && output.status.success()
+        {
+            let _ = run_command("mount", &["-o", "remount,ro,bind", &target_str]);
+        }
+    }
+
     fn soft_reset(&self) -> io::Result<String> {
         let dtype = self.driver_type();
         let name = driver_name();
@@ -498,6 +536,9 @@ impl App {
         }
 
         let device_path = Path::new(WLAN_DEVICE);
+        if let Some(config) = self.resolve_config() {
+            self.refresh_config_bind_mount(&config);
+        }
         let bus_driver = symlink_basename(&device_path.join("driver"));
         if is_platform_glue_driver(&bus_driver) {
             let Some(module_name) = find_loaded_wifi_module() else {
@@ -757,6 +798,7 @@ impl App {
         };
         backup_once(&config)?;
         atomic_write(&config, &content)?;
+        self.refresh_config_bind_mount(&config);
         sync_filesystems();
         Ok(format!(
             "{{\"status\":\"success\",\"message\":\"Config written.\",\"lines\":{}}}",
@@ -814,6 +856,7 @@ impl App {
                 ));
             }
             fs::copy(backup, &config)?;
+            self.refresh_config_bind_mount(&config);
             sync_filesystems();
             atomic_write(&self.mode_file(), b"stock\n")?;
             self.sync_description()?;
@@ -838,6 +881,7 @@ impl App {
         }
         let patch = fs::read(&patch_file)?;
         let count = self.apply_from_stock(&config, &patch)?;
+        self.refresh_config_bind_mount(&config);
         sync_filesystems();
         atomic_write(&self.mode_file(), format!("{mode}\n").as_bytes())?;
         self.sync_description()?;
@@ -1037,6 +1081,7 @@ impl App {
             .find(|record| record.id == id);
         self.create_snapshot("auto: before restore", &self.saved_mode(), &config)?;
         atomic_write(&config, &restore_content)?;
+        self.refresh_config_bind_mount(&config);
         if let Some(custom) = restore_custom {
             atomic_write(&self.custom_patch_file(), &custom)?;
         }
@@ -1719,6 +1764,12 @@ fn find_loaded_wifi_module_in(proc_modules: &str, sys_module_dir: &Path) -> Opti
         }
     }
     None
+}
+
+fn is_path_mountpoint(mounts: &str, target: &str) -> bool {
+    mounts
+        .lines()
+        .any(|line| line.split_whitespace().nth(1) == Some(target))
 }
 
 fn find_wifi_module_file(module_name: &str) -> Option<PathBuf> {
@@ -2944,5 +2995,21 @@ mod tests {
             find_loaded_wifi_module_in("", &sys_mod),
             Some("qca_cld3_wcn6750".to_owned())
         );
+    }
+
+    #[test]
+    fn detects_bind_mounted_config_path_in_proc_mounts() {
+        let mounts = "\
+KSU /vendor/etc/wifi tmpfs ro,relatime 0 0\n\
+/dev/block/dm-40 /vendor/etc/wifi/WCNSS_qcom_cfg.ini f2fs ro,lazytime 0 0\n";
+        assert!(is_path_mountpoint(
+            mounts,
+            "/vendor/etc/wifi/WCNSS_qcom_cfg.ini"
+        ));
+        assert!(!is_path_mountpoint(
+            mounts,
+            "/vendor/etc/wifi/WCNSS_qcom_cfg.ini.bak"
+        ));
+        assert!(!is_path_mountpoint(mounts, "/vendor/etc/wifi/other.ini"));
     }
 }
