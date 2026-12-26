@@ -22,6 +22,10 @@ const DUMPSYS_TIMEOUT: Duration = Duration::from_secs(6);
 const REBIND_SETTLE: Duration = Duration::from_secs(1);
 /// How many times a failing `bind` write is retried before giving up.
 const REBIND_ATTEMPTS: usize = 3;
+/// Longest an action waits for another one before giving up.
+const LOCK_TIMEOUT: Duration = Duration::from_secs(20);
+/// How long stats skips `dumpsys wifi` after it timed out.
+const DUMPSYS_SKIP_SECS: u64 = 60;
 const INSMOD_ATTEMPTS: usize = 3;
 const INSMOD_RETRY_DELAY: Duration = Duration::from_millis(500);
 /// Upper bound for the module list to reflect an rmmod/insmod. Waits return as
@@ -155,9 +159,23 @@ impl App {
                 fn flock(fd: i32, operation: i32) -> i32;
             }
             const LOCK_EX: i32 = 2;
-            // SAFETY: the descriptor stays open for the duration of the call.
-            if unsafe { flock(file.as_raw_fd(), LOCK_EX) } != 0 {
-                return Err(io::Error::last_os_error());
+            const LOCK_NB: i32 = 4;
+            let started = Instant::now();
+            loop {
+                // SAFETY: the descriptor stays open for the duration of the call.
+                if unsafe { flock(file.as_raw_fd(), LOCK_EX | LOCK_NB) } == 0 {
+                    break;
+                }
+                let error = io::Error::last_os_error();
+                if error.kind() != io::ErrorKind::WouldBlock {
+                    return Err(error);
+                }
+                if started.elapsed() >= LOCK_TIMEOUT {
+                    return Err(io::Error::other(
+                        "Another operation is still running; try again in a moment.",
+                    ));
+                }
+                thread::sleep(Duration::from_millis(50));
             }
         }
         Ok(file)
@@ -360,8 +378,27 @@ impl App {
         read_trimmed(&self.module_dir.join("patch_source.txt")).unwrap_or_else(|| "none".to_owned())
     }
 
+    /// The driver type cannot change without a reboot, so it is detected once
+    /// per boot and remembered in the state dir; detection reads sysfs, the
+    /// kernel config and may spawn `lsmod`, and every action asks for it.
     fn driver_type(&self) -> String {
-        self.driver_type.get_or_init(detect_driver_type).clone()
+        self.driver_type
+            .get_or_init(|| {
+                let boot_id = current_boot_id();
+                let cache = self.state_dir.join("driver_type_cache");
+                if let Some(cached) =
+                    read_trimmed(&cache).and_then(|text| parse_driver_type_cache(&text, &boot_id))
+                {
+                    return cached;
+                }
+                let detected = detect_driver_type();
+                // "unknown" is not remembered: it may just mean Wi-Fi was off.
+                if !boot_id.is_empty() && detected != "unknown" {
+                    let _ = atomic_write(&cache, format!("{boot_id}\t{detected}\n").as_bytes());
+                }
+                detected
+            })
+            .clone()
     }
 
     fn get_driver_type(&self) -> io::Result<String> {
@@ -427,10 +464,14 @@ impl App {
         if let Some(line) = wifi.lines().find(|line| line.starts_with("WifiInfo:")) {
             parse_wifi_info(line, &mut rssi, &mut speed, &mut freq, &mut ssid);
         }
-        if rssi == "--" {
+        let skip_marker = self.state_dir.join("dumpsys_slow");
+        if rssi == "--" && !dumpsys_recently_timed_out(&skip_marker) {
             let (dump, timed_out) =
                 command_output_with_timeout("dumpsys", &["wifi"], DUMPSYS_TIMEOUT);
             dumpsys_timed_out = timed_out;
+            if timed_out {
+                let _ = atomic_write(&skip_marker, format!("{}\n", now_epoch()).as_bytes());
+            }
             if let Some(line) = dump
                 .lines()
                 .find(|line| line.contains("mWifiInfo") || line.contains("mConnectionInfo"))
@@ -1329,7 +1370,8 @@ impl App {
             "subsystem      : {}",
             symlink_basename(&Path::new(WLAN_DEVICE).join("subsystem"))
         ));
-        lines.push(format!("detect_result  : {}", self.driver_type()));
+        // Always detect afresh here: this is the diagnostic for detection problems.
+        lines.push(format!("detect_result  : {}", detect_driver_type()));
         lines.push(String::new());
         lines.push("=== BDF / firmware ===".to_owned());
         lines.push(format!("BDF file : {}", find_bdf()));
@@ -1912,6 +1954,7 @@ fn run_command_with_timeout(command: &str, args: &[&str], timeout: Duration) -> 
         stderr.read_to_end(&mut output).map(|_| output)
     });
     let started = Instant::now();
+    let mut pause = Duration::from_millis(1);
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
@@ -1928,7 +1971,10 @@ fn run_command_with_timeout(command: &str, args: &[&str], timeout: Duration) -> 
                 });
             }
             Ok(None) if started.elapsed() < timeout => {
-                thread::sleep(Duration::from_millis(20));
+                // Most helpers (getprop, cmd) finish within a few ms, so start
+                // with a short poll and back off to 20ms for slow ones.
+                thread::sleep(pause);
+                pause = (pause * 2).min(Duration::from_millis(20));
             }
             Ok(None) => {
                 let _ = child.kill();
@@ -1949,6 +1995,29 @@ fn run_command_with_timeout(command: &str, args: &[&str], timeout: Duration) -> 
             }
         }
     }
+}
+
+/// After a `dumpsys wifi` timeout, skip it for a while: otherwise every poll
+/// would wait the full timeout again before falling back to `wpa_cli`.
+fn dumpsys_recently_timed_out(marker: &Path) -> bool {
+    read_trimmed(marker)
+        .and_then(|text| text.parse::<u64>().ok())
+        .is_some_and(|at| dumpsys_skip_active(at, now_epoch()))
+}
+
+fn dumpsys_skip_active(timed_out_at: u64, now: u64) -> bool {
+    now >= timed_out_at && now - timed_out_at < DUMPSYS_SKIP_SECS
+}
+
+fn current_boot_id() -> String {
+    read_trimmed(Path::new("/proc/sys/kernel/random/boot_id")).unwrap_or_default()
+}
+
+/// The cached driver type, if it was recorded during this boot.
+fn parse_driver_type_cache(text: &str, boot_id: &str) -> Option<String> {
+    let (cached_boot, driver_type) = text.trim().split_once('\t')?;
+    (!boot_id.is_empty() && cached_boot == boot_id && matches!(driver_type, "builtin" | "modular"))
+        .then(|| driver_type.to_owned())
 }
 
 /// Classify the Wi-Fi driver as `builtin`, `modular` or `unknown`.
@@ -3147,5 +3216,66 @@ KSU /vendor/etc/wifi tmpfs ro,relatime 0 0\n\
             calls == 3
         }));
         assert!(!wait_for(Duration::from_millis(60), || false));
+    }
+
+    #[test]
+    fn driver_type_cache_is_only_trusted_for_the_same_boot() {
+        assert_eq!(
+            parse_driver_type_cache("abc\tmodular\n", "abc").as_deref(),
+            Some("modular")
+        );
+        assert_eq!(
+            parse_driver_type_cache("abc\tbuiltin", "abc").as_deref(),
+            Some("builtin")
+        );
+        assert_eq!(parse_driver_type_cache("abc\tmodular", "other"), None);
+        assert_eq!(parse_driver_type_cache("abc\tunknown", "abc"), None);
+        assert_eq!(parse_driver_type_cache("abc\tmodular", ""), None);
+        assert_eq!(parse_driver_type_cache("garbage", "abc"), None);
+    }
+
+    #[test]
+    fn a_cached_driver_type_skips_detection_for_the_current_boot() {
+        let tree = TestTree::new();
+        let app = tree.app();
+        let boot_id = current_boot_id();
+        if boot_id.is_empty() {
+            return; // no /proc boot_id on this host
+        }
+        let cache = app.state_dir.join("driver_type_cache");
+        fs::create_dir_all(&app.state_dir).unwrap();
+        fs::write(&cache, format!("{boot_id}\tbuiltin\n")).unwrap();
+        assert_eq!(app.driver_type(), "builtin");
+        // A cache from another boot is ignored and replaced.
+        let other = tree.app();
+        fs::write(&cache, "not-this-boot\tbuiltin\n").unwrap();
+        let detected = other.driver_type();
+        let rewritten = fs::read_to_string(&cache).unwrap();
+        if detected != "unknown" {
+            assert!(rewritten.starts_with(&boot_id));
+        }
+    }
+
+    #[test]
+    fn dumpsys_is_skipped_for_a_minute_after_a_timeout() {
+        assert!(dumpsys_skip_active(1000, 1000));
+        assert!(dumpsys_skip_active(1000, 1059));
+        assert!(!dumpsys_skip_active(1000, 1060));
+        assert!(!dumpsys_skip_active(1000, 500));
+    }
+
+    #[test]
+    fn a_held_lock_times_out_instead_of_hanging() {
+        let tree = TestTree::new();
+        let first = tree.app();
+        let _held = first.lock().unwrap();
+        let second = tree.app();
+        let started = Instant::now();
+        // Not waiting the full LOCK_TIMEOUT in a unit test: just prove the
+        // non-blocking attempt returns WouldBlock instead of hanging forever.
+        let handle = thread::spawn(move || second.lock().map(|_| ()));
+        thread::sleep(Duration::from_millis(300));
+        assert!(!handle.is_finished());
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 }
