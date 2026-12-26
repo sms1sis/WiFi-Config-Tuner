@@ -491,28 +491,29 @@ impl App {
         Some(PathBuf::from("/").join(relative))
     }
 
-    /// When a root manager bind-mounts an overlay file (e.g. `magic_mount_rs`),
-    /// `atomic_write` replaces the module file with a new inode while the mount
-    /// stays pinned to the old unlinked inode until reboot. Re-bind the live
-    /// path to the new inode so driver reloads immediately read the new config.
-    fn refresh_config_bind_mount(&self, config: &Path) {
+    /// True when `config` is the module's overlay file and a root manager has
+    /// bind-mounted it over the live config path (e.g. `magic_mount_rs`).
+    fn config_is_bind_mounted(&self, config: &Path) -> bool {
         if !config.starts_with(&self.module_dir) {
-            return;
+            return false;
         }
         let Some(target) = self.live_config_target() else {
-            return;
+            return false;
         };
         let mounts = fs::read_to_string("/proc/mounts").unwrap_or_default();
-        let target_str = target.to_string_lossy();
-        if !is_path_mountpoint(&mounts, &target_str) {
-            return;
-        }
-        let source_str = config.to_string_lossy();
-        let _ = run_command("umount", &["-l", &target_str]);
-        if let Ok(output) = run_command("mount", &["-o", "bind", &source_str, &target_str])
-            && output.status.success()
-        {
-            let _ = run_command("mount", &["-o", "remount,ro,bind", &target_str]);
+        is_path_mountpoint(&mounts, &target.to_string_lossy())
+    }
+
+    /// Write the Wi-Fi config. A bind mount pins the inode it was created
+    /// from, and `atomic_write` swaps in a new inode, which would leave the
+    /// live path serving the old contents until reboot. Re-mounting to fix
+    /// that is fragile (a failed mount would drop the overlay entirely), so
+    /// when the file is bind-mounted it is rewritten in place instead.
+    fn write_config_file(&self, config: &Path, data: &[u8]) -> io::Result<()> {
+        if self.config_is_bind_mounted(config) {
+            write_in_place(config, data)
+        } else {
+            atomic_write(config, data)
         }
     }
 
@@ -536,9 +537,6 @@ impl App {
         }
 
         let device_path = Path::new(WLAN_DEVICE);
-        if let Some(config) = self.resolve_config() {
-            self.refresh_config_bind_mount(&config);
-        }
         let bus_driver = symlink_basename(&device_path.join("driver"));
         if is_platform_glue_driver(&bus_driver) {
             let Some(module_name) = find_loaded_wifi_module() else {
@@ -797,8 +795,7 @@ impl App {
             _ => return Err(io::Error::other("Failed to decode or write config.")),
         };
         backup_once(&config)?;
-        atomic_write(&config, &content)?;
-        self.refresh_config_bind_mount(&config);
+        self.write_config_file(&config, &content)?;
         sync_filesystems();
         Ok(format!(
             "{{\"status\":\"success\",\"message\":\"Config written.\",\"lines\":{}}}",
@@ -855,8 +852,8 @@ impl App {
                     "Backup not found. Cannot restore stock config.",
                 ));
             }
+            // fs::copy rewrites the existing file, so a bind mount stays valid.
             fs::copy(backup, &config)?;
-            self.refresh_config_bind_mount(&config);
             sync_filesystems();
             atomic_write(&self.mode_file(), b"stock\n")?;
             self.sync_description()?;
@@ -881,7 +878,6 @@ impl App {
         }
         let patch = fs::read(&patch_file)?;
         let count = self.apply_from_stock(&config, &patch)?;
-        self.refresh_config_bind_mount(&config);
         sync_filesystems();
         atomic_write(&self.mode_file(), format!("{mode}\n").as_bytes())?;
         self.sync_description()?;
@@ -924,7 +920,7 @@ impl App {
                 "patch produced an empty config",
             ));
         }
-        atomic_write(config, output.as_bytes())?;
+        self.write_config_file(config, output.as_bytes())?;
         Ok(values.len())
     }
 
@@ -1080,8 +1076,7 @@ impl App {
             .into_iter()
             .find(|record| record.id == id);
         self.create_snapshot("auto: before restore", &self.saved_mode(), &config)?;
-        atomic_write(&config, &restore_content)?;
-        self.refresh_config_bind_mount(&config);
+        self.write_config_file(&config, &restore_content)?;
         if let Some(custom) = restore_custom {
             atomic_write(&self.custom_patch_file(), &custom)?;
         }
@@ -1605,6 +1600,14 @@ fn atomic_write(path: &Path, data: &[u8]) -> io::Result<()> {
         let _ = fs::remove_file(temporary_path);
     }
     result
+}
+
+/// Replace a file's contents without changing its inode (so bind mounts of it
+/// keep working). Not atomic, unlike `atomic_write`; callers have a `.bak`.
+fn write_in_place(path: &Path, data: &[u8]) -> io::Result<()> {
+    let mut file = OpenOptions::new().write(true).truncate(true).open(path)?;
+    file.write_all(data)?;
+    file.sync_all()
 }
 
 fn temp_path(path: &Path, sequence: usize) -> PathBuf {
@@ -3011,5 +3014,30 @@ KSU /vendor/etc/wifi tmpfs ro,relatime 0 0\n\
             "/vendor/etc/wifi/WCNSS_qcom_cfg.ini.bak"
         ));
         assert!(!is_path_mountpoint(mounts, "/vendor/etc/wifi/other.ini"));
+    }
+
+    #[test]
+    fn in_place_write_keeps_the_inode_but_atomic_write_does_not() {
+        use std::os::unix::fs::MetadataExt;
+        let tree = TestTree::new();
+        let path = tree.config("a=1\n");
+        let before = fs::metadata(&path).unwrap().ino();
+        write_in_place(&path, b"a=2\n").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "a=2\n");
+        assert_eq!(fs::metadata(&path).unwrap().ino(), before);
+        atomic_write(&path, b"a=3\n").unwrap();
+        assert_ne!(fs::metadata(&path).unwrap().ino(), before);
+    }
+
+    #[test]
+    fn bind_mount_is_only_assumed_for_the_module_overlay() {
+        let tree = TestTree::new();
+        let app = tree.app();
+        let overlay = tree.config("a=1\n");
+        // Not listed in /proc/mounts, so it is written atomically.
+        assert!(!app.config_is_bind_mounted(&overlay));
+        let outside = tree.root.join("elsewhere.ini");
+        fs::write(&outside, "a=1\n").unwrap();
+        assert!(!app.config_is_bind_mounted(&outside));
     }
 }
