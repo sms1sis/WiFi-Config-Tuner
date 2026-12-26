@@ -5,7 +5,7 @@
 
 ### Fixes
 - **Bind-mounted `WCNSS_qcom_cfg.ini` is rewritten in place.** When a root manager bind-mounts the overlay file (e.g. `magic_mount_rs`), replacing the file left the mount serving the old contents until reboot. The backend previously re-mounted the path after each write and ignored failures, so a failed mount silently dropped the overlay. It now rewrites the file in place when it is bind-mounted, which keeps the mount valid and removes the `umount`/`mount` calls.
-- **Safer driver reload on `icnss2`/`cnss2` kernels.** The Wi-Fi module is only loaded back from read-only system partitions (never `/data/local/tmp` or other modules' folders), its build kernel is checked against the running kernel before anything is unloaded, `insmod` is retried, and if it still fails the message says the driver is unloaded and a reboot is needed.
+- **Safer driver reload on `icnss2`/`cnss2` kernels.** The Wi-Fi module file is found under its vendor name too (the kernel calls it `wlan`, the vendor file is `qca_cld3_wlan.ko`) and only from read-only system partitions or enabled, root-owned files in `/data/adb/modules` (never `/data/local/tmp`). The first file built for the running kernel is used, and nothing is unloaded if none matches. `insmod` is retried, and if it still fails the message says the driver is unloaded and a reboot is needed.
 - **A stuck action no longer freezes the WebUI.** The action lock gives up after 20s with "Another operation is still running".
 
 ### Performance

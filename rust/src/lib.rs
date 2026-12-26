@@ -594,7 +594,8 @@ impl App {
                     ))
                 ));
             };
-            let Some(ko_path) = find_wifi_module_file(&module_name) else {
+            let candidates = module_file_candidates(&module_name);
+            if candidates.is_empty() {
                 return Ok(format!(
                     "{{\"status\":\"warning\",\"driver_type\":\"modular\",\"driver_name\":{},\"message\":{}}}",
                     json_string(&module_name),
@@ -602,18 +603,21 @@ impl App {
                         "Module {module_name} is loaded, but no .ko file was found to reload it safely."
                     ))
                 ));
-            };
-
-            // Refuse before touching anything if the file cannot be loaded
-            // back: once the module is unloaded there is no way to recover
-            // Wi-Fi without a reboot.
-            if let Err(reason) = check_module_loadable(&ko_path) {
-                return Ok(format!(
-                    "{{\"status\":\"warning\",\"driver_type\":\"modular\",\"driver_name\":{},\"message\":{}}}",
-                    json_string(&module_name),
-                    json_string(&format!("Skipped reload: {reason}"))
-                ));
             }
+            // Pick the first file built for the running kernel, and refuse
+            // before touching anything if there is none: once the module is
+            // unloaded there is no way to recover Wi-Fi without a reboot.
+            let running = read_trimmed(Path::new("/proc/sys/kernel/osrelease")).unwrap_or_default();
+            let ko_path = match select_loadable_module(&candidates, &running) {
+                Ok(path) => path,
+                Err(reason) => {
+                    return Ok(format!(
+                        "{{\"status\":\"warning\",\"driver_type\":\"modular\",\"driver_name\":{},\"message\":{}}}",
+                        json_string(&module_name),
+                        json_string(&format!("Skipped reload: {reason}"))
+                    ));
+                }
+            };
 
             let _ = run_command("svc", &["wifi", "disable"]);
             thread::sleep(REBIND_SETTLE);
@@ -1836,9 +1840,7 @@ fn is_path_mountpoint(mounts: &str, target: &str) -> bool {
         .any(|line| line.split_whitespace().nth(1) == Some(target))
 }
 
-/// Read-only system partitions only. Never `/data`: this file is loaded into
-/// the kernel as root, so it must not come from somewhere a shell user or a
-/// module can drop a file.
+/// Read-only system partitions searched for the Wi-Fi module.
 const MODULE_DIRS: [&str; 6] = [
     "/vendor/lib/modules",
     "/vendor_dlkm/lib/modules",
@@ -1847,16 +1849,92 @@ const MODULE_DIRS: [&str; 6] = [
     "/system/lib/modules",
     "/system/vendor/lib/modules",
 ];
+/// Root-manager modules (root-only directory) may ship the driver for custom
+/// kernels. Never `/data/local/tmp` or anywhere else a shell user can write:
+/// the file is loaded into the kernel as root.
+const MODULES_ROOT: &str = "/data/adb/modules";
 
-fn find_wifi_module_file(module_name: &str) -> Option<PathBuf> {
-    find_module_file_in(&MODULE_DIRS, module_name)
+/// File names a loaded module may come from. The kernel calls the Qualcomm
+/// driver `wlan` whatever its file is named; vendors ship `qca_cld3_wlan.ko`.
+fn module_file_names(module_name: &str) -> Vec<String> {
+    let mut names = vec![module_name.to_owned()];
+    if module_name == "wlan" {
+        names.extend(["qca_cld3_wlan", "qca_cld_wlan"].map(str::to_owned));
+    }
+    names
 }
 
-fn find_module_file_in(dirs: &[&str], module_name: &str) -> Option<PathBuf> {
-    let filename = format!("{module_name}.ko");
-    dirs.iter()
-        .map(|dir| Path::new(dir).join(&filename))
-        .find(|candidate| candidate.is_file())
+fn module_file_candidates(module_name: &str) -> Vec<PathBuf> {
+    find_module_candidates(
+        &MODULE_DIRS,
+        Path::new(MODULES_ROOT),
+        &module_file_names(module_name),
+        0,
+    )
+}
+
+/// System partitions first, then enabled root-manager modules. Files in a
+/// module directory must be owned by `trusted_uid` and not group/world writable.
+fn find_module_candidates(
+    dirs: &[&str],
+    modules_root: &Path,
+    names: &[String],
+    trusted_uid: u32,
+) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for dir in dirs {
+        for name in names {
+            let candidate = Path::new(dir).join(format!("{name}.ko"));
+            if candidate.is_file() {
+                found.push(candidate);
+            }
+        }
+    }
+    let mut module_dirs: Vec<PathBuf> = fs::read_dir(modules_root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.is_dir() && !path.join("disable").exists() && !path.join("remove").exists()
+        })
+        .collect();
+    module_dirs.sort();
+    for dir in module_dirs {
+        for name in names {
+            for candidate in [
+                dir.join(format!("{name}.ko")),
+                dir.join("vendor/lib/modules").join(format!("{name}.ko")),
+            ] {
+                if candidate.is_file() && is_trusted_module_file(&candidate, trusted_uid) {
+                    found.push(candidate);
+                }
+            }
+        }
+    }
+    found
+}
+
+fn is_trusted_module_file(path: &Path, trusted_uid: u32) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    fs::metadata(path)
+        .map(|meta| meta.uid() == trusted_uid && meta.mode() & 0o022 == 0)
+        .unwrap_or(false)
+}
+
+/// The first candidate built for `running`, or the reasons none was.
+fn select_loadable_module(candidates: &[PathBuf], running: &str) -> Result<PathBuf, String> {
+    let mut reasons = Vec::new();
+    for path in candidates {
+        match fs::read(path) {
+            Ok(bytes) => match check_vermagic(&bytes, running, path) {
+                Ok(()) => return Ok(path.clone()),
+                Err(reason) => reasons.push(reason),
+            },
+            Err(error) => reasons.push(format!("cannot read {}: {error}", path.display())),
+        }
+    }
+    Err(reasons.join("; "))
 }
 
 /// The kernel release a module was built for, from its `vermagic=` string.
@@ -1876,13 +1954,6 @@ fn module_vermagic_release(bytes: &[u8]) -> Option<String> {
 
 /// Refuse a module built for a different kernel. A file without a vermagic
 /// string cannot be checked and is allowed.
-fn check_module_loadable(path: &Path) -> Result<(), String> {
-    let bytes =
-        fs::read(path).map_err(|error| format!("cannot read {}: {error}", path.display()))?;
-    let running = read_trimmed(Path::new("/proc/sys/kernel/osrelease")).unwrap_or_default();
-    check_vermagic(&bytes, &running, path)
-}
-
 fn check_vermagic(bytes: &[u8], running: &str, path: &Path) -> Result<(), String> {
     match module_vermagic_release(bytes) {
         Some(built_for) if !running.is_empty() && built_for != running => Err(format!(
@@ -3169,21 +3240,61 @@ KSU /vendor/etc/wifi tmpfs ro,relatime 0 0\n\
     }
 
     #[test]
-    fn module_files_are_only_taken_from_listed_directories() {
+    fn module_lookup_uses_system_dirs_then_trusted_enabled_modules() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
         let tree = TestTree::new();
-        let good = tree.root.join("vendor");
-        let other = tree.root.join("data-local-tmp");
-        fs::create_dir_all(&good).unwrap();
-        fs::create_dir_all(&other).unwrap();
-        fs::write(other.join("wlan.ko"), b"x").unwrap();
-        let dirs = [good.to_str().unwrap()];
-        assert_eq!(find_module_file_in(&dirs, "wlan"), None);
-        fs::write(good.join("wlan.ko"), b"x").unwrap();
+        let vendor = tree.root.join("vendor");
+        let modules = tree.root.join("modules");
+        fs::create_dir_all(&vendor).unwrap();
+        for (dir, file) in [
+            ("loader", "wlan.ko"),
+            ("disabled", "wlan.ko"),
+            ("loose", "wlan.ko"),
+        ] {
+            fs::create_dir_all(modules.join(dir)).unwrap();
+            fs::write(modules.join(dir).join(file), b"x").unwrap();
+        }
+        fs::write(modules.join("disabled/disable"), b"").unwrap();
+        fs::set_permissions(
+            modules.join("loose/wlan.ko"),
+            fs::Permissions::from_mode(0o666),
+        )
+        .unwrap();
+        fs::set_permissions(
+            modules.join("loader/wlan.ko"),
+            fs::Permissions::from_mode(0o644),
+        )
+        .unwrap();
+        fs::write(vendor.join("qca_cld3_wlan.ko"), b"x").unwrap();
+        let uid = fs::metadata(&vendor).unwrap().uid();
+        let names = module_file_names("wlan");
+        assert_eq!(names, ["wlan", "qca_cld3_wlan", "qca_cld_wlan"]);
+        let dirs = [vendor.to_str().unwrap()];
+        let found = find_module_candidates(&dirs, &modules, &names, uid);
         assert_eq!(
-            find_module_file_in(&dirs, "wlan"),
-            Some(good.join("wlan.ko"))
+            found,
+            [
+                vendor.join("qca_cld3_wlan.ko"),
+                modules.join("loader/wlan.ko")
+            ]
         );
+        // Owned by someone else: not trusted.
+        assert!(find_module_candidates(&[], &modules, &names, uid.wrapping_add(1)).is_empty());
         assert!(!MODULE_DIRS.iter().any(|dir| dir.starts_with("/data")));
+        assert_eq!(module_file_names("ath10k_pci"), ["ath10k_pci"]);
+    }
+
+    #[test]
+    fn the_first_module_built_for_this_kernel_is_chosen() {
+        let tree = TestTree::new();
+        let stock = tree.root.join("stock.ko");
+        let custom = tree.root.join("custom.ko");
+        fs::write(&stock, b"\0vermagic=4.14.1 SMP\0").unwrap();
+        fs::write(&custom, b"\0vermagic=5.15.227-ginkgo SMP\0").unwrap();
+        let both = [stock.clone(), custom.clone()];
+        assert_eq!(select_loadable_module(&both, "5.15.227-ginkgo"), Ok(custom));
+        let error = select_loadable_module(&[stock], "5.15.227-ginkgo").unwrap_err();
+        assert!(error.contains("built for kernel 4.14.1"));
     }
 
     #[test]
