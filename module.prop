@@ -1,7 +1,7 @@
 id=wifi_config_tuner
 name=WiFi Config Tuner
-version=v7.3.3
-versionCode=147
+version=v7.3.4
+versionCode=148
 author=sms1sis
 description=Rust-powered Qualcomm Wi-Fi tuning module with WebUI. Patch-based, driver-aware.
 updateJson=https://raw.githubusercontent.com/sms1sis/WiFi-Config-Tuner/main/update.json
