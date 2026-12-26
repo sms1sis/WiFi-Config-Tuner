@@ -498,11 +498,80 @@ impl App {
         }
 
         let device_path = Path::new(WLAN_DEVICE);
+        let bus_driver = symlink_basename(&device_path.join("driver"));
+        if is_platform_glue_driver(&bus_driver) {
+            let Some(module_name) = find_loaded_wifi_module() else {
+                return Ok(format!(
+                    "{{\"status\":\"builtin\",\"driver_type\":\"builtin\",\"driver_name\":{},\"message\":{}}}",
+                    json_string(&bus_driver),
+                    json_string(&format!(
+                        "Platform glue driver ({bus_driver}) is built-in and no loadable Wi-Fi module was found. Skipping reload."
+                    ))
+                ));
+            };
+            let Some(ko_path) = find_wifi_module_file(&module_name) else {
+                return Ok(format!(
+                    "{{\"status\":\"warning\",\"driver_type\":\"modular\",\"driver_name\":{},\"message\":{}}}",
+                    json_string(&module_name),
+                    json_string(&format!(
+                        "Module {module_name} is loaded, but no .ko file was found to reload it safely."
+                    ))
+                ));
+            };
+
+            let _ = run_command("svc", &["wifi", "disable"]);
+            thread::sleep(REBIND_SETTLE);
+            let rmmod = run_command("rmmod", &[&module_name]);
+            if let Err(error) = rmmod {
+                let _ = run_command("svc", &["wifi", "enable"]);
+                return Err(io::Error::new(
+                    error.kind(),
+                    format!("Failed to unload {module_name} ({error}); Wi-Fi was re-enabled."),
+                ));
+            }
+            if let Ok(output) = rmmod.as_ref()
+                && !output.status.success()
+            {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                let _ = run_command("svc", &["wifi", "enable"]);
+                return Err(io::Error::other(format!(
+                    "rmmod {module_name} failed: {}; Wi-Fi was re-enabled.",
+                    stderr.trim()
+                )));
+            }
+            thread::sleep(REBIND_SETTLE);
+            let ko_str = ko_path.to_string_lossy();
+            let insmod = run_command("insmod", &[&ko_str]);
+            let reload_ok = matches!(&insmod, Ok(out) if out.status.success());
+            if reload_ok {
+                thread::sleep(REBIND_SETTLE);
+            }
+            let _ = run_command("svc", &["wifi", "enable"]);
+            if !reload_ok {
+                let detail = match insmod {
+                    Ok(out) => String::from_utf8_lossy(&out.stderr).trim().to_owned(),
+                    Err(error) => error.to_string(),
+                };
+                return Err(io::Error::other(format!(
+                    "insmod {} failed ({detail}); Wi-Fi was re-enabled.",
+                    ko_path.display()
+                )));
+            }
+            return Ok(format!(
+                "{{\"status\":\"success\",\"driver_type\":\"modular\",\"driver_name\":{},\"message\":{}}}",
+                json_string(&module_name),
+                json_string(&format!(
+                    "Module {module_name} reloaded from {}. Wi-Fi re-enabled.",
+                    ko_path.display()
+                ))
+            ));
+        }
+
         if !device_path.is_symlink() {
             return Err(io::Error::other("wlan0 device path not found."));
         }
         let device = symlink_basename(device_path);
-        let driver = symlink_basename(&device_path.join("driver"));
+        let driver = bus_driver;
         let bus = symlink_basename(&device_path.join("subsystem"));
         if device.is_empty() || driver.is_empty() || bus.is_empty() {
             return Err(io::Error::other(
@@ -1552,11 +1621,136 @@ fn rebind_device(bind_dir: &Path, device: &str, settle: Duration) -> io::Result<
 
 fn driver_name() -> String {
     let name = symlink_basename(&Path::new(WLAN_DEVICE).join("driver"));
+    if (name.is_empty() || is_platform_glue_driver(&name))
+        && let Some(module) = find_loaded_wifi_module()
+    {
+        return module;
+    }
     if name.is_empty() {
         "unknown".to_owned()
     } else {
         name
     }
+}
+
+const PLATFORM_GLUE_DRIVERS: &[&str] = &["icnss", "icnss2", "cnss", "cnss2", "wlan_platform"];
+
+const KNOWN_WIFI_MODULES: &[&str] = &[
+    "wlan",
+    "qca_cld3_wlan",
+    "qca_cld2_wlan",
+    "qca_cld_wlan",
+    "qca_cld3_qca6390",
+    "qca_cld3_qca6490",
+    "qca_cld3_qca6750",
+    "qca_cld3_wcn3990",
+    "qca_cld3_wcn6750",
+    "qca_cld3_wcn6855",
+    "qca_cld3_wcn7850",
+    "qca_cld3_kiwi_v2",
+    "qca_cld3_peach_v2",
+    "qca_cld3_adrastea",
+    "qca6390",
+    "qca6490",
+    "qca6750",
+    "qcawlan",
+    "wl",
+    "bcmdhd",
+    "ath10k_pci",
+    "ath10k_snoc",
+    "ath10k_sdio",
+    "ath10k_core",
+    "ath11k_pci",
+    "ath11k_ahb",
+    "ath11k",
+    "ath12k",
+    "brcmfmac",
+    "mt7921e",
+    "mt7921s",
+    "mt7921u",
+    "mt7925e",
+    "iwlwifi",
+];
+
+fn is_platform_glue_driver(name: &str) -> bool {
+    PLATFORM_GLUE_DRIVERS.contains(&name)
+}
+
+fn is_known_wifi_module(name: &str) -> bool {
+    if KNOWN_WIFI_MODULES.contains(&name) {
+        return true;
+    }
+    const PREFIXES: &[&str] = &[
+        "qca_cld3_",
+        "qca_cld2_",
+        "qca_cld_",
+        "ath10k",
+        "ath11k",
+        "ath12k",
+        "bcmdhd",
+        "brcmfmac",
+        "iwlwifi",
+        "mt792",
+        "mt76",
+    ];
+    PREFIXES.iter().any(|prefix| name.starts_with(prefix))
+}
+
+fn find_loaded_wifi_module() -> Option<String> {
+    let proc_modules = fs::read_to_string("/proc/modules").unwrap_or_default();
+    find_loaded_wifi_module_in(&proc_modules, Path::new("/sys/module"))
+}
+
+fn find_loaded_wifi_module_in(proc_modules: &str, sys_module_dir: &Path) -> Option<String> {
+    for line in proc_modules.lines() {
+        let Some(name) = line.split_whitespace().next() else {
+            continue;
+        };
+        if is_known_wifi_module(name) {
+            return Some(name.to_owned());
+        }
+    }
+    if let Ok(entries) = fs::read_dir(sys_module_dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if is_known_wifi_module(&name) && entry.path().join("sections").is_dir() {
+                return Some(name);
+            }
+        }
+    }
+    None
+}
+
+fn find_wifi_module_file(module_name: &str) -> Option<PathBuf> {
+    let filename = format!("{module_name}.ko");
+    let static_dirs = [
+        "/vendor/lib/modules",
+        "/vendor_dlkm/lib/modules",
+        "/odm/lib/modules",
+        "/system_dlkm/lib/modules",
+        "/system/lib/modules",
+        "/system/vendor/lib/modules",
+        "/data/local/tmp",
+    ];
+    for dir in static_dirs {
+        let candidate = Path::new(dir).join(&filename);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    if let Ok(entries) = fs::read_dir("/data/adb/modules") {
+        for entry in entries.flatten() {
+            let candidate = entry.path().join(&filename);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+            let nested = entry.path().join("vendor/lib/modules").join(&filename);
+            if nested.is_file() {
+                return Some(nested);
+            }
+        }
+    }
+    None
 }
 
 fn proc_module_loaded(name: &str) -> bool {
@@ -1649,19 +1843,29 @@ fn run_command_with_timeout(command: &str, args: &[&str], timeout: Duration) -> 
 fn detect_driver_type() -> String {
     let driver_path = Path::new(WLAN_DEVICE).join("driver");
     let driver = symlink_basename(&driver_path);
-    match driver.as_str() {
-        "icnss" | "icnss2" | "cnss" | "cnss2" | "wlan_platform" => return "builtin".to_owned(),
-        _ => {}
-    }
     if Path::new(WLAN_DEVICE).join("driver/module").is_symlink() {
         return "modular".to_owned();
+    }
+    // Check live loaded Wi-Fi modules BEFORE rejecting platform glue drivers
+    // like `icnss2`, because on Qualcomm kernels `wlan0/device/driver` points
+    // to built-in `icnss2` even when `wlan.ko` / `qca_cld3_wlan.ko` is modular.
+    if !driver.is_empty() && proc_module_loaded(&driver) {
+        return "modular".to_owned();
+    }
+    if find_loaded_wifi_module().is_some() {
+        return "modular".to_owned();
+    }
+    if is_platform_glue_driver(&driver) {
+        return "builtin".to_owned();
     }
 
     if !driver.is_empty() && Path::new("/proc/config.gz").is_file() {
         let key = match driver.as_str() {
-            "wlan" | "qca_cld3_wlan" | "qca_cld_wlan" => Some("CONFIG_WLAN"),
+            "wlan" | "qca_cld3_wlan" | "qca_cld2_wlan" | "qca_cld_wlan" => Some("CONFIG_WLAN"),
+            name if name.starts_with("qca_cld") => Some("CONFIG_QCA_CLD_WLAN"),
             name if name.starts_with("ath10k") => Some("CONFIG_ATH10K"),
             name if name.starts_with("ath11k") => Some("CONFIG_ATH11K"),
+            name if name.starts_with("ath12k") => Some("CONFIG_ATH12K"),
             "brcmfmac" => Some("CONFIG_BRCMFMAC"),
             "bcmdhd" => Some("CONFIG_BCMDHD"),
             "iwlwifi" => Some("CONFIG_IWLWIFI"),
@@ -1669,6 +1873,9 @@ fn detect_driver_type() -> String {
         };
         if let Some(key) = key {
             let config = kernel_config();
+            if key == "CONFIG_WLAN" && config.lines().any(|line| line == "CONFIG_QCA_CLD_WLAN=m") {
+                return "modular".to_owned();
+            }
             if config.lines().any(|line| line == format!("{key}=y")) {
                 return "builtin".to_owned();
             }
@@ -1687,26 +1894,6 @@ fn detect_driver_type() -> String {
                 "builtin"
             }
             .to_owned();
-        }
-    }
-
-    if !driver.is_empty() && proc_module_loaded(&driver) {
-        return "modular".to_owned();
-    }
-    for module in [
-        "qca_cld3_wlan",
-        "qca_cld_wlan",
-        "qca6390",
-        "wl",
-        "bcmdhd",
-        "ath10k_pci",
-        "ath11k",
-        "brcmfmac",
-        "mt7921e",
-        "iwlwifi",
-    ] {
-        if proc_module_loaded(module) {
-            return "modular".to_owned();
         }
     }
 
@@ -2710,5 +2897,52 @@ mod tests {
         assert!(!timed_out);
         let (_, timed_out) = command_output_with_timeout("false", &[], Duration::from_secs(2));
         assert!(!timed_out);
+    }
+
+    #[test]
+    fn detects_known_wifi_modules_and_excludes_platform_glue() {
+        for name in [
+            "wlan",
+            "qca_cld3_wlan",
+            "qca_cld3_custom_soc",
+            "qca_cld_wlan",
+            "ath10k_snoc",
+            "ath11k_pci",
+            "ath12k",
+            "bcmdhd",
+            "brcmfmac",
+            "mt7921e",
+            "mt7925e",
+            "iwlwifi",
+        ] {
+            assert!(is_known_wifi_module(name), "expected {name} to match");
+        }
+        for glue in ["icnss", "icnss2", "cnss", "cnss2", "wlan_platform"] {
+            assert!(is_platform_glue_driver(glue));
+            assert!(!is_known_wifi_module(glue));
+        }
+    }
+
+    #[test]
+    fn finds_loaded_wifi_module_from_proc_modules_or_sysfs_sections() {
+        let tree = TestTree::new();
+        let sys_mod = tree.root.join("sys_module");
+        fs::create_dir_all(sys_mod.join("icnss2/sections")).unwrap();
+        fs::create_dir_all(sys_mod.join("wlan")).unwrap(); // no sections/ -> built-in
+
+        assert_eq!(
+            find_loaded_wifi_module_in(
+                "icnss2 12345 0 - Live 0x0\nwlan 8802304 0 - Live 0x0 (E)\n",
+                &sys_mod
+            ),
+            Some("wlan".to_owned())
+        );
+        assert_eq!(find_loaded_wifi_module_in("", &sys_mod), None);
+
+        fs::create_dir_all(sys_mod.join("qca_cld3_wcn6750/sections")).unwrap();
+        assert_eq!(
+            find_loaded_wifi_module_in("", &sys_mod),
+            Some("qca_cld3_wcn6750".to_owned())
+        );
     }
 }
