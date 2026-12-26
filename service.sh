@@ -8,7 +8,7 @@ WCT_STATE_DIR="${WCT_STATE_DIR:-/data/adb/wcs}"
 export WCT_MODDIR WCT_STATE_DIR
 
 mkdir -p "$WCT_STATE_DIR"
-chmod +x "$MODDIR/backend.sh" "$MODDIR/wct-backend"
+chmod +x "$MODDIR/wct-backend"
 LOG="$WCT_STATE_DIR/boot_restore.log"
 # The log is appended to on every boot; keep it from growing without bound by
 # trimming it to its last 200 lines once it passes 64 KiB.

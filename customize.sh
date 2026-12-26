@@ -138,7 +138,7 @@ fi
 # ---------------------------------------------------------------------------
 # 4. Permissions
 # ---------------------------------------------------------------------------
-chmod +x "$MODPATH/backend.sh" "$MODPATH/wct-backend"
+chmod +x "$MODPATH/wct-backend"
 
 # ---------------------------------------------------------------------------
 # 5. Optional: pick an initial profile with the Volume buttons
@@ -166,7 +166,7 @@ ls /dev/input/event* >/dev/null 2>&1 || CAN_PROMPT=0
 if [ -n "$SAVED_MODE" ]; then
     ui_print "- Previous profile found: $SAVED_MODE (skipping selection)"
     if [ "$SAVED_MODE" != "stock" ]; then
-        if sh "$MODPATH/backend.sh" boot_restore >/dev/null 2>&1; then
+        if "$MODPATH/wct-backend" boot_restore >/dev/null 2>&1; then
             ui_print "  Re-applied"
         else
             ui_print "! Could not re-apply it now; check the app after reboot"
@@ -244,7 +244,7 @@ elif [ "$CAN_PROMPT" = "1" ] && [ -f "$PATCH_DIR/perf.patch" ] && [ -f "$PATCH_D
         ui_print "- Profile: Stock (no changes applied)"
     else
         ui_print "- Applying ${CHOSEN} profile..."
-        sh "$MODPATH/backend.sh" apply_mode "$CHOSEN" >/dev/null 2>&1
+        "$MODPATH/wct-backend" apply_mode "$CHOSEN" >/dev/null 2>&1
         ui_print "  Done — change anytime from the app"
     fi
 else
@@ -254,7 +254,7 @@ fi
 
 # Reflect the active profile (whatever it ended up being) on the module
 # card in KernelSU/Magisk Manager, so it's visible without opening the WebUI.
-sh "$MODPATH/backend.sh" sync_description >/dev/null 2>&1
+"$MODPATH/wct-backend" sync_description >/dev/null 2>&1
 
 ui_print "━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 ui_print "  Installation complete!"

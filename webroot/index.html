@@ -1846,7 +1846,7 @@ class KsuBridge {
     constructor() {
         this.hasKsu = !!(window.ksu && window.ksu.exec);
         this.execCount = 0;
-        this.actionScript = '/data/adb/modules/wifi_config_tuner/backend.sh';
+        this.backend = '/data/adb/modules/wifi_config_tuner/wct-backend';
     }
     async exec(cmd) {
         if (!this.hasKsu) { console.log('Mock:', cmd); return '{"status":"error","message":"Root manager API not detected"}'; }
@@ -1885,8 +1885,8 @@ class KsuBridge {
     async runAction(action, arg) {
         const safe = arg !== undefined ? String(arg).replace(/'/g,"'\\''") : '';
         const cmd  = arg !== undefined
-            ? `sh '${this.actionScript}' '${action}' '${safe}'`
-            : `sh '${this.actionScript}' '${action}'`;
+            ? `'${this.backend}' '${action}' '${safe}'`
+            : `'${this.backend}' '${action}'`;
         return this.exec(cmd);
     }
 }

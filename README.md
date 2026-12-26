@@ -157,9 +157,8 @@ sh scripts/package-release.sh \
 
 The WebUI calls a Rust `wct-backend` executable for profile application,
 configuration editing and restore, snapshots, driver detection and reload,
-stats, custom profiles, and diagnostics. `backend.sh` remains only as the
-compatibility entry point used by the WebView; it forwards actions to Rust and
-does not provide a shell backend fallback. The executable must be present in
+stats, custom profiles, and diagnostics. The WebView and boot hook call it
+directly; there is no shell backend or fallback. The executable must be present in
 the module root.
 
 The UI itself remains HTML/CSS/JavaScript in the root manager's WebView.
@@ -366,7 +365,6 @@ Detection uses seven layered checks in order (blocklist for platform-glue driver
 
 ```
 WiFi-Config-Tuner/
-├── backend.sh              ← Thin compatibility launcher for the Rust CLI
 ├── wct-backend             ← Rust runtime backend (installed from bin/arm64-v8a or bin/armeabi-v7a in the ZIP)
 ├── customize.sh            ← Root-manager installer hook; delegates setup to Rust
 ├── service.sh              ← Re-applies the saved profile on every boot
@@ -378,7 +376,9 @@ WiFi-Config-Tuner/
 ├── webroot/
 │   └── index.html          ← Full WebUI (single-file, no external dependencies at runtime)
 ├── scripts/
-│   └── check-webui.mjs     ← Browser-free WebUI JavaScript syntax check
+│   ├── check-webui.mjs          ← Browser-free WebUI JavaScript syntax check
+│   ├── package-release.sh       ← Builds the module ZIP (both ABIs)
+│   └── update-release-version.py ← Release version bump
 ├── rust/
 │   ├── Cargo.toml          ← Rust CLI crate
 │   └── src/                ← Backend action implementation
@@ -409,7 +409,7 @@ WiFi-Config-Tuner/
 
 1. **Install (`customize.sh` + Rust `prepare_install`)** — The installer hook delegates device detection, patch resolution, and stock-config import to Rust. Rust writes `patch_dir.txt`, `patch_source.txt`, and `config_rel_path.txt`; the shell hook handles manager UI and the optional volume-button prompt.
 
-2. **Runtime Actions (`backend.sh` → `wct-backend`)** — The WebUI and boot hook keep calling `backend.sh` with the established action names. It forwards those calls to the Rust CLI, which implements profile apply, config editing, snapshots, driver detection/reload, stats, custom profiles, and diagnostics with the same JSON response contract.
+2. **Runtime Actions (`wct-backend`)** — The WebUI and boot hook call the Rust CLI directly with the established action names. It implements profile apply, config editing, snapshots, driver detection/reload, stats, custom profiles, and diagnostics with the same JSON response contract.
 
 3. **Mode and Custom Apply** — Rust first returns every profile-managed key to its stock value, so profiles never stack. It then applies `KEY=VALUE` patches, updates active or commented keys in place, inserts missing keys before `END` (or appends them), and records the selected mode. Custom patches contain only the parameters enabled in the WebUI; other config keys remain untouched.
 
@@ -419,7 +419,7 @@ WiFi-Config-Tuner/
 
 6. **Boot (`service.sh`)** — The root-manager boot hook invokes the Rust backend to re-apply the saved `perf`, `balanced`, or `custom` profile.
 
-7. **WebUI** — HTML/JS remains in the manager's WebView and calls `backend.sh` through `window.ksu.exec()`. The root-manager bridge and UI presentation stay unchanged; backend actions are Rust.
+7. **WebUI** — HTML/JS remains in the manager's WebView and calls `wct-backend` through `window.ksu.exec()`. The root-manager bridge and UI presentation stay unchanged; backend actions are Rust.
 
 ---
 

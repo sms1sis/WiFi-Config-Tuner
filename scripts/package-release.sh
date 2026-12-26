@@ -33,7 +33,7 @@ check_elf() {
 }
 check_elf "$BACKEND_ARM64" b7 "64-bit ARM (arm64-v8a)"
 check_elf "$BACKEND_ARM" 28 "32-bit ARM (armeabi-v7a)"
-for file in module.prop update.json customize.sh service.sh backend.sh chip_map.tsv device_aliases.txt banner.png webroot/index.html webroot/fonts/inter-latin-400-normal.woff2; do
+for file in module.prop update.json customize.sh service.sh chip_map.tsv device_aliases.txt banner.png webroot/index.html webroot/fonts/inter-latin-400-normal.woff2; do
     if [ ! -f "$ROOT/$file" ]; then
         echo "Required module file not found: $file" >&2
         exit 1
@@ -41,7 +41,7 @@ for file in module.prop update.json customize.sh service.sh backend.sh chip_map.
 done
 
 mkdir -p "$STAGE/webroot"
-for file in module.prop update.json customize.sh service.sh backend.sh chip_map.tsv device_aliases.txt banner.png; do
+for file in module.prop update.json customize.sh service.sh chip_map.tsv device_aliases.txt banner.png; do
     cp "$ROOT/$file" "$STAGE/$file"
 done
 cp "$ROOT/webroot/index.html" "$STAGE/webroot/index.html"

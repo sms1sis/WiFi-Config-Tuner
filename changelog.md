@@ -1,5 +1,8 @@
 ## v7.3.5
 
+### Internal
+- The WebUI, installer and boot hook call `wct-backend` directly; the `backend.sh` launcher is removed, saving a shell start on every action (including each stats poll).
+
 ### Fixes
 - **Refresh bind-mounted `WCNSS_qcom_cfg.ini` after updates.** When a root manager bind-mounts the overlay file (e.g. `magic_mount_rs`), `atomic_write` replaces the module file with a new inode while the mount stays pinned to the old unlinked inode. The backend now re-binds the live path read-only after config writes and before `soft_reset`, so driver reloads immediately read the new profile without rebooting.
 - Added unit test for `/proc/mounts` bind-mount detection.

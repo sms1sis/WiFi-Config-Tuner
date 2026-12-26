@@ -31,4 +31,4 @@ jobs:
       - name: WebUI syntax check
         run: node scripts/check-webui.mjs
       - name: Shell script lint
-        run: shellcheck -s sh customize.sh service.sh backend.sh scripts/package-release.sh
+        run: shellcheck -s sh customize.sh service.sh scripts/package-release.sh

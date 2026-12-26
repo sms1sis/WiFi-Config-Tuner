@@ -43,7 +43,7 @@
 355	WCN3990 (SDM675)
 # ── SDM845 (WCN3980) ─────────────────────────────────────────
 321	WCN3980 (SDM845)
-# ── (394 = SDM665/Trinket or SD732G/Lagoon — handled in backend.sh) ──
+# ── (394 = SDM665/Trinket or SD732G/Lagoon — handled in the Rust backend) ──
 407	WCN3990 (SDM662)
 441	WCN3990 (SM6125/Trinket+)
 # ── SM6150 family (WCN3990) ──────────────────────────────────
