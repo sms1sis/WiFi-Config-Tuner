@@ -1,10 +1,12 @@
-## v7.3.5
+## v7.4.0
 
 ### Internal
 - The WebUI, installer and boot hook call `wct-backend` directly; the `backend.sh` launcher is removed, saving a shell start on every action (including each stats poll).
+- Removed the unused duplicate `webroot/banner.png` (the module card continues to use root `banner.png`).
 
 ### Fixes
-- **Bind-mounted `WCNSS_qcom_cfg.ini` is rewritten in place.** When a root manager bind-mounts the overlay file (e.g. `magic_mount_rs`), replacing the file left the mount serving the old contents until reboot. The backend previously re-mounted the path after each write and ignored failures, so a failed mount silently dropped the overlay. It now rewrites the file in place when it is bind-mounted, which keeps the mount valid and removes the `umount`/`mount` calls.
+- **Bind-mounted `WCNSS_qcom_cfg.ini` is rewritten in place.** When a root manager bind-mounts the overlay file (e.g. `magic_mount_rs`), replacing the file left the mount serving the old contents until reboot. The backend now rewrites the file in place when it is bind-mounted (keeping the mount valid without `umount`/`mount` calls).
+- **Stale live-config inode guard.** After every config write (`write_config`, `restore_backup`, `apply_mode`, `snapshot_restore`, `apply_custom`, `reapply_custom`), the backend compares the device/inode of the live config path against the overlay file and warns (`"warning":"stale_live_config"`, `"Live config is stale until reboot."`) if they differ.
 - **Safer driver reload on `icnss2`/`cnss2` kernels.** The Wi-Fi module file is found under its vendor name too (the kernel calls it `wlan`, the vendor file is `qca_cld3_wlan.ko`) and only from read-only system partitions or enabled, root-owned files in `/data/adb/modules` (never `/data/local/tmp`). The first file built for the running kernel is used, and nothing is unloaded if none matches. `insmod` is retried, and if it still fails the message says the driver is unloaded and a reboot is needed.
 - **A stuck action no longer freezes the WebUI.** The action lock gives up after 20s with "Another operation is still running".
 
@@ -12,7 +14,7 @@
 - The driver type is detected once per boot and remembered (it was recomputed on every action).
 - After `dumpsys wifi` times out, stats skips it for 60s instead of waiting the timeout on every poll.
 - Quick child commands (`getprop`, `cmd`) are polled from 1ms instead of 20ms, and driver reloads wait for the module list or sysfs to change instead of fixed 1s pauses.
-- Added unit tests for module lookup, kernel-version check, in-place writes, the driver cache, the dumpsys skip and polling.
+- Added unit tests for module lookup, kernel-version check, in-place writes, bind-mount detection, the stale live-config inode guard, the driver cache, the dumpsys skip and polling.
 
 ## v7.3.4
 
@@ -20,8 +22,7 @@
 - **Detect modular Wi-Fi drivers on `icnss2` / `cnss2` platforms.** Checks live loaded modules in `/proc/modules` and `/sys/module/<name>/sections/` before falling back to platform glue driver classification, and reports the loaded module name instead of `icnss2` / `unknown`.
 - **Expanded Wi-Fi module matching.** Added `wlan`, `qca_cld2_wlan`, `qca_cld3_*` SoC variants, `qcawlan`, `ath10k_*`, `ath11k_*`, `ath12k`, and `mt792*`/`mt76*` prefixes while keeping platform glue drivers (`icnss`, `icnss2`, `cnss`, `cnss2`, `wlan_platform`) excluded.
 - **Safe reload on platform glue kernels.** Instead of unbinding `icnss2` (which can panic/reboot), `reload_driver` now locates the matching `.ko` across `/vendor/lib/modules`, `/vendor_dlkm/lib/modules`, `/odm/lib/modules`, `/system_dlkm/lib/modules`, `/system/lib/modules`, `/system/vendor/lib/modules`, `/data/local/tmp`, and `/data/adb/modules/*/` and reloads it via `rmmod` / `insmod` (aborting safely before unloading if no `.ko` is found).
-- **Refresh bind-mounted `WCNSS_qcom_cfg.ini` after updates.** When a root manager bind-mounts the overlay file (e.g. `magic_mount_rs`), `atomic_write` replaces the module file with a new inode while the mount stays pinned to the old unlinked inode. The backend now re-binds the live path read-only after config writes and before `soft_reset`, so driver reloads immediately read the new profile without rebooting.
-- Added unit tests for Wi-Fi module detection, `/proc/modules` + `/sys/module/*/sections/` lookup, and `/proc/mounts` bind-mount detection.
+- Added unit tests for Wi-Fi module detection and `/proc/modules` + `/sys/module/*/sections/` lookup.
 
 ## v7.3.3
 

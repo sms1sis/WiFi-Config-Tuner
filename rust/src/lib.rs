@@ -5,7 +5,7 @@ use std::io::{self, Read, Write};
 #[cfg(unix)]
 use std::os::fd::AsRawFd;
 #[cfg(unix)]
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -563,6 +563,19 @@ impl App {
         }
     }
 
+    /// True when `config` is the module's overlay file and the live config
+    /// path still resolves to a different device/inode, meaning writes to the
+    /// overlay will not be seen by the driver until reboot.
+    fn live_config_is_stale(&self, config: &Path) -> bool {
+        if !config.starts_with(&self.module_dir) {
+            return false;
+        }
+        let Some(live) = self.live_config_target() else {
+            return false;
+        };
+        live_config_differs_from_overlay(config, &live)
+    }
+
     fn soft_reset(&self) -> io::Result<String> {
         let dtype = self.driver_type();
         let name = driver_name();
@@ -861,8 +874,11 @@ impl App {
         backup_once(&config)?;
         self.write_config_file(&config, &content)?;
         sync_filesystems();
+        let (message, warning) =
+            with_stale_warning("Config written.", self.live_config_is_stale(&config));
         Ok(format!(
-            "{{\"status\":\"success\",\"message\":\"Config written.\",\"lines\":{}}}",
+            "{{\"status\":\"success\",\"message\":{},\"lines\":{}{warning}}}",
+            json_string(&message),
             content.iter().filter(|byte| **byte == b'\n').count()
         ))
     }
@@ -881,14 +897,16 @@ impl App {
         if previous != "stock" {
             let _ = self.create_snapshot("auto: before restore backup", &previous, &config);
         }
-        fs::copy(backup, config)?;
+        fs::copy(backup, &config)?;
         sync_filesystems();
         atomic_write(&self.mode_file(), b"stock\n")?;
         self.sync_description()?;
-        Ok(
-            "{\"status\":\"success\",\"message\":\"Stock backup restored.\",\"mode\":\"stock\"}"
-                .to_owned(),
-        )
+        let (message, warning) =
+            with_stale_warning("Stock backup restored.", self.live_config_is_stale(&config));
+        Ok(format!(
+            "{{\"status\":\"success\",\"message\":{},\"mode\":\"stock\"{warning}}}",
+            json_string(&message)
+        ))
     }
 
     fn apply_mode(&self, mode: &str) -> io::Result<String> {
@@ -921,8 +939,11 @@ impl App {
             sync_filesystems();
             atomic_write(&self.mode_file(), b"stock\n")?;
             self.sync_description()?;
+            let (message, warning) =
+                with_stale_warning("Stock config restored.", self.live_config_is_stale(&config));
             return Ok(format!(
-                "{{\"status\":\"success\",\"message\":\"Stock config restored.\",\"driver_type\":{},\"driver_name\":{},\"params_applied\":0}}",
+                "{{\"status\":\"success\",\"message\":{},\"driver_type\":{},\"driver_name\":{},\"params_applied\":0{warning}}}",
+                json_string(&message),
                 json_string(&dtype),
                 json_string(&dname)
             ));
@@ -945,9 +966,13 @@ impl App {
         sync_filesystems();
         atomic_write(&self.mode_file(), format!("{mode}\n").as_bytes())?;
         self.sync_description()?;
+        let (message, warning) = with_stale_warning(
+            &format!("Mode {mode} applied ({count} params)."),
+            self.live_config_is_stale(&config),
+        );
         Ok(format!(
-            "{{\"status\":\"success\",\"message\":{},\"driver_type\":{},\"driver_name\":{},\"patch_source\":{},\"params_applied\":{count}}}",
-            json_string(&format!("Mode {mode} applied ({count} params).")),
+            "{{\"status\":\"success\",\"message\":{},\"driver_type\":{},\"driver_name\":{},\"patch_source\":{},\"params_applied\":{count}{warning}}}",
+            json_string(&message),
             json_string(&dtype),
             json_string(&dname),
             json_string(&self.patch_source())
@@ -1154,8 +1179,11 @@ impl App {
             self.sync_description()?;
         }
         sync_filesystems();
+        let (message, warning) =
+            with_stale_warning("Snapshot restored.", self.live_config_is_stale(&config));
         Ok(format!(
-            "{{\"status\":\"success\",\"message\":\"Snapshot restored.\",\"driver_type\":{},\"mode\":{}}}",
+            "{{\"status\":\"success\",\"message\":{},\"driver_type\":{},\"mode\":{}{warning}}}",
+            json_string(&message),
             json_string(&self.driver_type()),
             json_string(&self.saved_mode())
         ))
@@ -1222,9 +1250,13 @@ impl App {
         sync_filesystems();
         atomic_write(&self.mode_file(), b"custom\n")?;
         self.sync_description()?;
+        let (message, warning) = with_stale_warning(
+            &format!("Custom profile applied ({count} params)."),
+            self.live_config_is_stale(&config),
+        );
         Ok(format!(
-            "{{\"status\":\"success\",\"message\":{},\"driver_type\":{},\"driver_name\":{},\"params_applied\":{count}}}",
-            json_string(&format!("Custom profile applied ({count} params).")),
+            "{{\"status\":\"success\",\"message\":{},\"driver_type\":{},\"driver_name\":{},\"params_applied\":{count}{warning}}}",
+            json_string(&message),
             json_string(&self.driver_type()),
             json_string(&driver_name())
         ))
@@ -1250,7 +1282,14 @@ impl App {
         self.apply_from_stock(&config, &patch)?;
         sync_filesystems();
         self.sync_description()?;
-        Ok(json_status("success", "Custom profile re-applied."))
+        let (message, warning) = with_stale_warning(
+            "Custom profile re-applied.",
+            self.live_config_is_stale(&config),
+        );
+        Ok(format!(
+            "{{\"status\":\"success\",\"message\":{}{warning}}}",
+            json_string(&message)
+        ))
     }
 
     fn get_mode(&self) -> io::Result<String> {
@@ -1673,6 +1712,30 @@ fn write_in_place(path: &Path, data: &[u8]) -> io::Result<()> {
     let mut file = OpenOptions::new().write(true).truncate(true).open(path)?;
     file.write_all(data)?;
     file.sync_all()
+}
+
+#[cfg(unix)]
+fn live_config_differs_from_overlay(overlay: &Path, live: &Path) -> bool {
+    let (Ok(overlay_meta), Ok(live_meta)) = (fs::metadata(overlay), fs::metadata(live)) else {
+        return false;
+    };
+    (overlay_meta.dev(), overlay_meta.ino()) != (live_meta.dev(), live_meta.ino())
+}
+
+#[cfg(not(unix))]
+fn live_config_differs_from_overlay(_overlay: &Path, _live: &Path) -> bool {
+    false
+}
+
+fn with_stale_warning(message: &str, stale: bool) -> (String, &'static str) {
+    if stale {
+        (
+            format!("{message} Live config is stale until reboot."),
+            ",\"warning\":\"stale_live_config\"",
+        )
+    } else {
+        (message.to_owned(), "")
+    }
 }
 
 fn temp_path(path: &Path, sequence: usize) -> PathBuf {
@@ -3388,5 +3451,35 @@ KSU /vendor/etc/wifi tmpfs ro,relatime 0 0\n\
         thread::sleep(Duration::from_millis(300));
         assert!(!handle.is_finished());
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn live_config_inode_guard_flags_only_different_inodes() {
+        let tree = TestTree::new();
+        let overlay = tree.config("a=1\n");
+        let live = tree.root.join("live.ini");
+
+        // Missing live path: cannot compare, do not warn.
+        assert!(!live_config_differs_from_overlay(&overlay, &live));
+
+        // Same inode (hard link simulates bind mount): not stale.
+        fs::hard_link(&overlay, &live).unwrap();
+        assert!(!live_config_differs_from_overlay(&overlay, &live));
+        assert_eq!(
+            with_stale_warning("Config written.", false),
+            ("Config written.".to_owned(), "")
+        );
+
+        // Separate inode (e.g. after atomic rename or before mount): stale.
+        let other = tree.root.join("other.ini");
+        fs::write(&other, "a=1\n").unwrap();
+        assert!(live_config_differs_from_overlay(&overlay, &other));
+        assert_eq!(
+            with_stale_warning("Config written.", true),
+            (
+                "Config written. Live config is stale until reboot.".to_owned(),
+                ",\"warning\":\"stale_live_config\""
+            )
+        );
     }
 }
