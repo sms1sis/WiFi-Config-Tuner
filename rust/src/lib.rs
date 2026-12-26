@@ -22,6 +22,11 @@ const DUMPSYS_TIMEOUT: Duration = Duration::from_secs(6);
 const REBIND_SETTLE: Duration = Duration::from_secs(1);
 /// How many times a failing `bind` write is retried before giving up.
 const REBIND_ATTEMPTS: usize = 3;
+const INSMOD_ATTEMPTS: usize = 3;
+const INSMOD_RETRY_DELAY: Duration = Duration::from_millis(500);
+/// Upper bound for the module list to reflect an rmmod/insmod. Waits return as
+/// soon as the condition holds, so this only matters on a slow device.
+const MODULE_SETTLE_TIMEOUT: Duration = Duration::from_secs(3);
 const WLAN_DEVICE: &str = "/sys/class/net/wlan0/device";
 const WPA_SOCKETS: [&str; 6] = [
     "/data/vendor/wifi/wpa/sockets/wlan0",
@@ -558,41 +563,54 @@ impl App {
                 ));
             };
 
-            let _ = run_command("svc", &["wifi", "disable"]);
-            thread::sleep(REBIND_SETTLE);
-            let rmmod = run_command("rmmod", &[&module_name]);
-            if let Err(error) = rmmod {
-                let _ = run_command("svc", &["wifi", "enable"]);
-                return Err(io::Error::new(
-                    error.kind(),
-                    format!("Failed to unload {module_name} ({error}); Wi-Fi was re-enabled."),
+            // Refuse before touching anything if the file cannot be loaded
+            // back: once the module is unloaded there is no way to recover
+            // Wi-Fi without a reboot.
+            if let Err(reason) = check_module_loadable(&ko_path) {
+                return Ok(format!(
+                    "{{\"status\":\"warning\",\"driver_type\":\"modular\",\"driver_name\":{},\"message\":{}}}",
+                    json_string(&module_name),
+                    json_string(&format!("Skipped reload: {reason}"))
                 ));
             }
-            if let Ok(output) = rmmod.as_ref()
-                && !output.status.success()
-            {
-                let stderr = String::from_utf8_lossy(&output.stderr);
+
+            let _ = run_command("svc", &["wifi", "disable"]);
+            thread::sleep(REBIND_SETTLE);
+            let unloaded = match run_command("rmmod", &[&module_name]) {
+                Ok(output) if output.status.success() => Ok(()),
+                Ok(output) => Err(String::from_utf8_lossy(&output.stderr).trim().to_owned()),
+                Err(error) => Err(error.to_string()),
+            };
+            if let Err(detail) = unloaded {
                 let _ = run_command("svc", &["wifi", "enable"]);
                 return Err(io::Error::other(format!(
-                    "rmmod {module_name} failed: {}; Wi-Fi was re-enabled.",
-                    stderr.trim()
+                    "rmmod {module_name} failed ({detail}); Wi-Fi was re-enabled."
                 )));
             }
-            thread::sleep(REBIND_SETTLE);
+            wait_for(MODULE_SETTLE_TIMEOUT, || !proc_module_loaded(&module_name));
             let ko_str = ko_path.to_string_lossy();
-            let insmod = run_command("insmod", &[&ko_str]);
-            let reload_ok = matches!(&insmod, Ok(out) if out.status.success());
-            if reload_ok {
-                thread::sleep(REBIND_SETTLE);
+            let mut inserted = Err(String::new());
+            for attempt in 0..INSMOD_ATTEMPTS {
+                if attempt > 0 {
+                    thread::sleep(INSMOD_RETRY_DELAY);
+                }
+                inserted = match run_command("insmod", &[&ko_str]) {
+                    Ok(output) if output.status.success() => Ok(()),
+                    Ok(output) => Err(String::from_utf8_lossy(&output.stderr).trim().to_owned()),
+                    Err(error) => Err(error.to_string()),
+                };
+                if inserted.is_ok() {
+                    break;
+                }
+            }
+            if inserted.is_ok() {
+                wait_for(MODULE_SETTLE_TIMEOUT, || proc_module_loaded(&module_name));
             }
             let _ = run_command("svc", &["wifi", "enable"]);
-            if !reload_ok {
-                let detail = match insmod {
-                    Ok(out) => String::from_utf8_lossy(&out.stderr).trim().to_owned(),
-                    Err(error) => error.to_string(),
-                };
+            if let Err(detail) = inserted {
+                // The module is now unloaded; say so instead of implying Wi-Fi works.
                 return Err(io::Error::other(format!(
-                    "insmod {} failed ({detail}); Wi-Fi was re-enabled.",
+                    "insmod {} failed after {INSMOD_ATTEMPTS} attempts ({detail}). The driver is unloaded; reboot to restore Wi-Fi.",
                     ko_path.display()
                 )));
             }
@@ -629,7 +647,8 @@ impl App {
         thread::sleep(REBIND_SETTLE);
         let rebound = rebind_device(&bind_dir, &device, REBIND_SETTLE);
         if rebound.is_ok() {
-            thread::sleep(REBIND_SETTLE);
+            // Bound again once the device shows up under the driver.
+            wait_for(MODULE_SETTLE_TIMEOUT, || bind_dir.join(&device).exists());
         }
         // Always bring Wi-Fi back, even when the rebind failed: otherwise a
         // failed `bind` would leave the radio disabled until the next reboot.
@@ -1775,36 +1794,75 @@ fn is_path_mountpoint(mounts: &str, target: &str) -> bool {
         .any(|line| line.split_whitespace().nth(1) == Some(target))
 }
 
+/// Read-only system partitions only. Never `/data`: this file is loaded into
+/// the kernel as root, so it must not come from somewhere a shell user or a
+/// module can drop a file.
+const MODULE_DIRS: [&str; 6] = [
+    "/vendor/lib/modules",
+    "/vendor_dlkm/lib/modules",
+    "/odm/lib/modules",
+    "/system_dlkm/lib/modules",
+    "/system/lib/modules",
+    "/system/vendor/lib/modules",
+];
+
 fn find_wifi_module_file(module_name: &str) -> Option<PathBuf> {
+    find_module_file_in(&MODULE_DIRS, module_name)
+}
+
+fn find_module_file_in(dirs: &[&str], module_name: &str) -> Option<PathBuf> {
     let filename = format!("{module_name}.ko");
-    let static_dirs = [
-        "/vendor/lib/modules",
-        "/vendor_dlkm/lib/modules",
-        "/odm/lib/modules",
-        "/system_dlkm/lib/modules",
-        "/system/lib/modules",
-        "/system/vendor/lib/modules",
-        "/data/local/tmp",
-    ];
-    for dir in static_dirs {
-        let candidate = Path::new(dir).join(&filename);
-        if candidate.is_file() {
-            return Some(candidate);
-        }
+    dirs.iter()
+        .map(|dir| Path::new(dir).join(&filename))
+        .find(|candidate| candidate.is_file())
+}
+
+/// The kernel release a module was built for, from its `vermagic=` string.
+fn module_vermagic_release(bytes: &[u8]) -> Option<String> {
+    const MARKER: &[u8] = b"vermagic=";
+    let start = bytes
+        .windows(MARKER.len())
+        .position(|window| window == MARKER)?
+        + MARKER.len();
+    let rest = &bytes[start..];
+    let end = rest
+        .iter()
+        .position(|byte| byte.is_ascii_whitespace() || *byte == 0)
+        .unwrap_or(rest.len());
+    Some(String::from_utf8_lossy(&rest[..end]).into_owned())
+}
+
+/// Refuse a module built for a different kernel. A file without a vermagic
+/// string cannot be checked and is allowed.
+fn check_module_loadable(path: &Path) -> Result<(), String> {
+    let bytes =
+        fs::read(path).map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+    let running = read_trimmed(Path::new("/proc/sys/kernel/osrelease")).unwrap_or_default();
+    check_vermagic(&bytes, &running, path)
+}
+
+fn check_vermagic(bytes: &[u8], running: &str, path: &Path) -> Result<(), String> {
+    match module_vermagic_release(bytes) {
+        Some(built_for) if !running.is_empty() && built_for != running => Err(format!(
+            "{} was built for kernel {built_for}, but {running} is running",
+            path.display()
+        )),
+        _ => Ok(()),
     }
-    if let Ok(entries) = fs::read_dir("/data/adb/modules") {
-        for entry in entries.flatten() {
-            let candidate = entry.path().join(&filename);
-            if candidate.is_file() {
-                return Some(candidate);
-            }
-            let nested = entry.path().join("vendor/lib/modules").join(&filename);
-            if nested.is_file() {
-                return Some(nested);
-            }
+}
+
+/// Poll `condition` until it holds or `timeout` passes. Returns whether it held.
+fn wait_for(timeout: Duration, mut condition: impl FnMut() -> bool) -> bool {
+    let started = Instant::now();
+    loop {
+        if condition() {
+            return true;
         }
+        if started.elapsed() >= timeout {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(25));
     }
-    None
 }
 
 fn proc_module_loaded(name: &str) -> bool {
@@ -3039,5 +3097,55 @@ KSU /vendor/etc/wifi tmpfs ro,relatime 0 0\n\
         let outside = tree.root.join("elsewhere.ini");
         fs::write(&outside, "a=1\n").unwrap();
         assert!(!app.config_is_bind_mounted(&outside));
+    }
+
+    #[test]
+    fn module_files_are_only_taken_from_listed_directories() {
+        let tree = TestTree::new();
+        let good = tree.root.join("vendor");
+        let other = tree.root.join("data-local-tmp");
+        fs::create_dir_all(&good).unwrap();
+        fs::create_dir_all(&other).unwrap();
+        fs::write(other.join("wlan.ko"), b"x").unwrap();
+        let dirs = [good.to_str().unwrap()];
+        assert_eq!(find_module_file_in(&dirs, "wlan"), None);
+        fs::write(good.join("wlan.ko"), b"x").unwrap();
+        assert_eq!(
+            find_module_file_in(&dirs, "wlan"),
+            Some(good.join("wlan.ko"))
+        );
+        assert!(!MODULE_DIRS.iter().any(|dir| dir.starts_with("/data")));
+    }
+
+    #[test]
+    fn vermagic_mismatch_blocks_a_reload() {
+        let ko = b"\0\0vermagic=5.15.1-android13-8-g1234 SMP preempt mod_unload aarch64\0junk";
+        assert_eq!(
+            module_vermagic_release(ko).as_deref(),
+            Some("5.15.1-android13-8-g1234")
+        );
+        let path = Path::new("/vendor/lib/modules/wlan.ko");
+        assert!(check_vermagic(ko, "5.15.1-android13-8-g1234", path).is_ok());
+        assert!(
+            check_vermagic(ko, "5.10.0", path)
+                .unwrap_err()
+                .contains("built for kernel")
+        );
+        // Unknown running kernel or no vermagic string: cannot check, allow.
+        assert!(check_vermagic(ko, "", path).is_ok());
+        assert!(check_vermagic(b"no marker here", "5.10.0", path).is_ok());
+    }
+
+    #[test]
+    fn wait_for_returns_early_and_times_out() {
+        let started = Instant::now();
+        assert!(wait_for(Duration::from_secs(5), || true));
+        assert!(started.elapsed() < Duration::from_millis(500));
+        let mut calls = 0;
+        assert!(wait_for(Duration::from_secs(5), || {
+            calls += 1;
+            calls == 3
+        }));
+        assert!(!wait_for(Duration::from_millis(60), || false));
     }
 }
