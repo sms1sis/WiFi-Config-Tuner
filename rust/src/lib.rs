@@ -142,6 +142,8 @@ impl App {
             "reapply_custom" => self.reapply_custom(),
             "get_mode" => self.get_mode(),
             "get_debug_info_json" => self.get_debug_info_json(),
+            "diff_config" => self.diff_config(),
+            "validate_config" => self.validate_config(arg),
             _ => Err(io::Error::other(format!("Unknown action: {action}"))),
         }
     }
@@ -493,19 +495,24 @@ impl App {
                     ],
                 );
                 rssi = key_value(&poll, "RSSI")
+                    .filter(|value| value.parse::<i32>().is_ok_and(|n| n > -127))
                     .map(|value| format!("{value} dBm"))
                     .unwrap_or(rssi);
                 freq = key_value(&poll, "FREQUENCY")
+                    .filter(|value| value.parse::<i32>().is_ok_and(|n| n > 0))
                     .map(|value| format!("{value} MHz"))
                     .unwrap_or(freq);
                 speed = key_value(&poll, "LINKSPEED")
+                    .filter(|value| value.parse::<i32>().is_ok_and(|n| n > 0))
                     .map(|value| format!("{value} Mbps"))
                     .unwrap_or(speed);
                 let status = command_output(
                     "wpa_cli",
                     &["-i", "wlan0", "-p", &directory.to_string_lossy(), "status"],
                 );
-                ssid = key_value(&status, "ssid").unwrap_or(ssid);
+                ssid = key_value(&status, "ssid")
+                    .filter(|value| !value.is_empty())
+                    .unwrap_or(ssid);
             }
         }
         // Only present when the fallback query was cut off, so callers can tell
@@ -872,6 +879,7 @@ impl App {
             _ => return Err(io::Error::other("Failed to decode or write config.")),
         };
         backup_once(&config)?;
+        let _ = self.create_snapshot("auto: before manual edit", &self.saved_mode(), &config);
         self.write_config_file(&config, &content)?;
         sync_filesystems();
         let (message, warning) =
@@ -894,10 +902,11 @@ impl App {
             ));
         }
         let previous = self.saved_mode();
+        let stock = read_nonempty_backup(&backup)?;
         if previous != "stock" {
             let _ = self.create_snapshot("auto: before restore backup", &previous, &config);
         }
-        fs::copy(backup, &config)?;
+        self.write_config_file(&config, &stock)?;
         sync_filesystems();
         atomic_write(&self.mode_file(), b"stock\n")?;
         self.sync_description()?;
@@ -934,8 +943,8 @@ impl App {
                     "Backup not found. Cannot restore stock config.",
                 ));
             }
-            // fs::copy rewrites the existing file, so a bind mount stays valid.
-            fs::copy(backup, &config)?;
+            let stock = read_nonempty_backup(&backup)?;
+            self.write_config_file(&config, &stock)?;
             sync_filesystems();
             atomic_write(&self.mode_file(), b"stock\n")?;
             self.sync_description()?;
@@ -1043,21 +1052,38 @@ impl App {
             std::process::id(),
             TEMP_FILE_SEQUENCE.fetch_add(1, Ordering::Relaxed)
         );
-        fs::copy(config, self.snapshot_dir().join(format!("{id}.ini")))?;
-        let size = fs::metadata(self.snapshot_dir().join(format!("{id}.ini")))?.len();
+        let ini_path = self.snapshot_dir().join(format!("{id}.ini"));
+        let custom_dest = self.snapshot_custom_path(&id);
+        fs::copy(config, &ini_path)?;
+        let size = fs::metadata(&ini_path)?.len();
         let custom_patch = self.custom_patch_file();
-        if custom_patch.is_file() {
-            fs::copy(custom_patch, self.snapshot_custom_path(&id))?;
-        }
+        let copied_custom = if custom_patch.is_file() {
+            if let Err(error) = fs::copy(custom_patch, &custom_dest) {
+                let _ = fs::remove_file(&ini_path);
+                return Err(error);
+            }
+            true
+        } else {
+            false
+        };
         let clean_label =
             sanitize_manifest_field(if label.is_empty() { "Snapshot" } else { label });
         let clean_mode = sanitize_manifest_field(if mode.is_empty() { "stock" } else { mode });
         let manifest = self.snapshot_manifest();
-        let mut file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&manifest)?;
-        writeln!(file, "{id}\t{epoch}\t{clean_label}\t{clean_mode}\t{size}")?;
+        let write_result = (|| {
+            let mut file = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&manifest)?;
+            writeln!(file, "{id}\t{epoch}\t{clean_label}\t{clean_mode}\t{size}")
+        })();
+        if let Err(error) = write_result {
+            let _ = fs::remove_file(&ini_path);
+            if copied_custom {
+                let _ = fs::remove_file(&custom_dest);
+            }
+            return Err(error);
+        }
         self.prune_snapshots()?;
         Ok(id)
     }
@@ -1238,6 +1264,12 @@ impl App {
             Ok(content) if !content.is_empty() => content,
             _ => return Err(io::Error::other("Failed to decode custom profile.")),
         };
+        let (parsed_keys, _) = parse_patch(&String::from_utf8_lossy(&patch));
+        if parsed_keys.is_empty() {
+            return Err(io::Error::other(
+                "Custom profile contains no valid KEY=VALUE parameters.",
+            ));
+        }
         let Some(config) = self.resolve_config() else {
             return Err(io::Error::other(
                 "Wi-Fi config file not found. Module may not be installed correctly.",
@@ -1517,6 +1549,104 @@ impl App {
             json_string(&base64_encode(debug.as_bytes()))
         ))
     }
+
+    fn diff_config(&self) -> io::Result<String> {
+        let Some(config) = self.resolve_config() else {
+            return Err(io::Error::other("Config file not found."));
+        };
+        let backup = append_suffix(&config, ".bak");
+        if !backup.is_file() {
+            return Ok(format!(
+                "{{\"status\":\"success\",\"has_backup\":false,\"mode\":{},\"changed_count\":0,\"changes\":[]}}",
+                json_string(&self.saved_mode())
+            ));
+        }
+        let stock = String::from_utf8_lossy(&fs::read(&backup)?).into_owned();
+        let current = String::from_utf8_lossy(&fs::read(&config)?).into_owned();
+        let changes = compute_config_diff(&stock, &current);
+        let items = changes
+            .iter()
+            .map(|change| {
+                let stock_val = change
+                    .stock
+                    .as_deref()
+                    .map(json_string)
+                    .unwrap_or_else(|| "null".to_owned());
+                let current_val = change
+                    .current
+                    .as_deref()
+                    .map(json_string)
+                    .unwrap_or_else(|| "null".to_owned());
+                format!(
+                    "{{\"key\":{},\"stock\":{stock_val},\"current\":{current_val},\"kind\":{}}}",
+                    json_string(&change.key),
+                    json_string(change.kind)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        Ok(format!(
+            "{{\"status\":\"success\",\"has_backup\":true,\"mode\":{},\"changed_count\":{},\"changes\":[{items}]}}",
+            json_string(&self.saved_mode()),
+            changes.len()
+        ))
+    }
+
+    fn validate_config(&self, encoded: &str) -> io::Result<String> {
+        let (bytes, stock_text) = if encoded.is_empty() {
+            let Some(config) = self.resolve_config() else {
+                return Err(io::Error::other("Config file not found."));
+            };
+            let stock = fs::read(append_suffix(&config, ".bak"))
+                .ok()
+                .map(|raw| String::from_utf8_lossy(&raw).into_owned());
+            (fs::read(&config)?, stock)
+        } else {
+            let decoded = base64_decode(encoded)
+                .map_err(|()| io::Error::other("Failed to decode config for validation."))?;
+            let stock = self
+                .resolve_config()
+                .and_then(|config| fs::read(append_suffix(&config, ".bak")).ok())
+                .map(|raw| String::from_utf8_lossy(&raw).into_owned());
+            (decoded, stock)
+        };
+        let text = String::from_utf8_lossy(&bytes);
+        let issues = validate_ini_text(&text, stock_text.as_deref());
+        let valid = !issues.iter().any(|issue| issue.severity == "error");
+        let json_issues = issues
+            .iter()
+            .map(|issue| {
+                let line = issue
+                    .line
+                    .map(|n| n.to_string())
+                    .unwrap_or_else(|| "null".to_owned());
+                format!(
+                    "{{\"severity\":{},\"line\":{line},\"message\":{}}}",
+                    json_string(issue.severity),
+                    json_string(&issue.message)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        Ok(format!(
+            "{{\"status\":\"success\",\"valid\":{valid},\"issues\":[{json_issues}]}}"
+        ))
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct ConfigDiffEntry {
+    key: String,
+    stock: Option<String>,
+    current: Option<String>,
+    kind: &'static str,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct ConfigIssue {
+    severity: &'static str,
+    line: Option<usize>,
+    message: String,
 }
 
 #[derive(Debug)]
@@ -1566,9 +1696,157 @@ fn parse_patch(patch: &str) -> (Vec<String>, HashMap<String, String>) {
         if !values.contains_key(key) {
             keys.push(key.to_owned());
         }
-        values.insert(key.to_owned(), value.to_owned());
+        values.insert(key.to_owned(), value.trim().to_owned());
     }
     (keys, values)
+}
+
+fn active_ini_map(text: &str) -> (Vec<String>, HashMap<String, String>) {
+    let mut order = Vec::new();
+    let mut map = HashMap::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if is_end_marker(line) {
+            break;
+        }
+        let Some((raw_key, raw_value)) = line.split_once('=') else {
+            continue;
+        };
+        let key: String = raw_key
+            .chars()
+            .filter(|character| !character.is_ascii_whitespace())
+            .collect();
+        if key.is_empty() {
+            continue;
+        }
+        if !map.contains_key(&key) {
+            order.push(key.clone());
+        }
+        map.insert(key, raw_value.trim().to_owned());
+    }
+    (order, map)
+}
+
+fn is_end_marker(line: &str) -> bool {
+    line.starts_with("END")
+        && line[3..]
+            .chars()
+            .all(|character| character.is_ascii_whitespace())
+}
+
+fn compute_config_diff(stock: &str, current: &str) -> Vec<ConfigDiffEntry> {
+    let (stock_order, stock_map) = active_ini_map(stock);
+    let (current_order, current_map) = active_ini_map(current);
+    let mut entries = Vec::new();
+    for key in &stock_order {
+        let sv = stock_map.get(key);
+        let cv = current_map.get(key);
+        match (sv, cv) {
+            (Some(s), Some(c)) if s != c => entries.push(ConfigDiffEntry {
+                key: key.clone(),
+                stock: Some(s.clone()),
+                current: Some(c.clone()),
+                kind: "modified",
+            }),
+            (Some(s), None) => entries.push(ConfigDiffEntry {
+                key: key.clone(),
+                stock: Some(s.clone()),
+                current: None,
+                kind: "removed",
+            }),
+            _ => {}
+        }
+    }
+    for key in &current_order {
+        if !stock_map.contains_key(key) {
+            entries.push(ConfigDiffEntry {
+                key: key.clone(),
+                stock: None,
+                current: current_map.get(key).cloned(),
+                kind: "added",
+            });
+        }
+    }
+    entries
+}
+
+fn validate_ini_text(text: &str, stock: Option<&str>) -> Vec<ConfigIssue> {
+    let mut issues = Vec::new();
+    if text.trim().is_empty() {
+        issues.push(ConfigIssue {
+            severity: "error",
+            line: None,
+            message: "Config content is empty.".to_owned(),
+        });
+        return issues;
+    }
+
+    let mut seen_keys: HashMap<String, usize> = HashMap::new();
+    let mut saw_end = false;
+    for (index, line) in text.lines().enumerate() {
+        let line_no = index + 1;
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if is_end_marker(line) {
+            saw_end = true;
+            break;
+        }
+        let Some((raw_key, raw_value)) = line.split_once('=') else {
+            issues.push(ConfigIssue {
+                severity: "warning",
+                line: Some(line_no),
+                message: format!("Malformed line (expected KEY=VALUE): {trimmed}"),
+            });
+            continue;
+        };
+        let key: String = raw_key
+            .chars()
+            .filter(|character| !character.is_ascii_whitespace())
+            .collect();
+        let value = raw_value.trim();
+        if key.is_empty() {
+            issues.push(ConfigIssue {
+                severity: "error",
+                line: Some(line_no),
+                message: "Line has an empty key before '='.".to_owned(),
+            });
+            continue;
+        }
+        if let Some(first_line) = seen_keys.insert(key.clone(), line_no) {
+            issues.push(ConfigIssue {
+                severity: "warning",
+                line: Some(line_no),
+                message: format!(
+                    "Duplicate active key '{key}' (previously set on line {first_line})."
+                ),
+            });
+        }
+        if matches!(key.as_str(), "gEnableModulatedDTIM" | "gMaxLIModulatedDTIM") && value == "0" {
+            issues.push(ConfigIssue {
+                severity: "warning",
+                line: Some(line_no),
+                message: format!(
+                    "{key}=0 can trigger firmware asserts on WCN3980/some Qualcomm drivers; use 1 or higher."
+                ),
+            });
+        }
+    }
+
+    if let Some(stock_text) = stock {
+        if stock_text.lines().any(is_end_marker) && !saw_end {
+            issues.push(ConfigIssue {
+                severity: "warning",
+                line: None,
+                message: "Missing END marker present in stock config; settings may be parsed unexpectedly.".to_owned(),
+            });
+        }
+    }
+    issues
 }
 
 /// The key a config line sets, including commented-out settings.
@@ -1747,9 +2025,29 @@ fn temp_path(path: &Path, sequence: usize) -> PathBuf {
 fn backup_once(config: &Path) -> io::Result<()> {
     let backup = append_suffix(config, ".bak");
     if !backup.exists() {
-        fs::copy(config, backup)?;
+        let data = fs::read(config)?;
+        if data.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "refusing to create an empty backup",
+            ));
+        }
+        atomic_write(&backup, &data)?;
+        if let Ok(meta) = fs::metadata(config) {
+            let _ = fs::set_permissions(&backup, meta.permissions());
+        }
     }
     Ok(())
+}
+
+fn read_nonempty_backup(backup: &Path) -> io::Result<Vec<u8>> {
+    let data = fs::read(backup)?;
+    if data.is_empty() {
+        return Err(io::Error::other(
+            "Backup file is empty; refusing to overwrite config.",
+        ));
+    }
+    Ok(data)
 }
 
 fn append_suffix(path: &Path, suffix: &str) -> PathBuf {
@@ -2697,14 +2995,26 @@ fn base64_decode(input: &str) -> Result<Vec<u8>, ()> {
     let mut output = Vec::with_capacity(input.len() * 3 / 4);
     let mut buffer = 0u32;
     let mut bits = 0u8;
+    let mut saw_padding = false;
+    let mut padding_count = 0u8;
     for byte in input.bytes().filter(|byte| !byte.is_ascii_whitespace()) {
+        if byte == b'=' {
+            saw_padding = true;
+            padding_count = padding_count.saturating_add(1);
+            if padding_count > 2 {
+                return Err(());
+            }
+            continue;
+        }
+        if saw_padding {
+            return Err(());
+        }
         let value = match byte {
             b'A'..=b'Z' => byte - b'A',
             b'a'..=b'z' => byte - b'a' + 26,
             b'0'..=b'9' => byte - b'0' + 52,
             b'+' => 62,
             b'/' => 63,
-            b'=' => break,
             _ => return Err(()),
         };
         buffer = (buffer << 6) | value as u32;
@@ -2714,6 +3024,11 @@ fn base64_decode(input: &str) -> Result<Vec<u8>, ()> {
             output.push((buffer >> bits) as u8);
             buffer &= (1 << bits) - 1;
         }
+    }
+    if bits == 6
+        || (saw_padding && ((padding_count == 1 && bits != 2) || (padding_count == 2 && bits != 4)))
+    {
+        return Err(());
     }
     Ok(output)
 }
@@ -3481,5 +3796,187 @@ KSU /vendor/etc/wifi tmpfs ro,relatime 0 0\n\
                 ",\"warning\":\"stale_live_config\""
             )
         );
+    }
+
+    #[test]
+    fn parse_patch_trims_whitespace_around_key_and_value() {
+        let (keys, values) = parse_patch("  gEnableBmps = 0 \n gTxPowerCap= 18 \r\n");
+        assert_eq!(keys, vec!["gEnableBmps", "gTxPowerCap"]);
+        assert_eq!(values.get("gEnableBmps").map(String::as_str), Some("0"));
+        assert_eq!(values.get("gTxPowerCap").map(String::as_str), Some("18"));
+    }
+
+    #[test]
+    fn base64_decode_rejects_corrupted_padding_and_length() {
+        assert!(base64_decode("YWJj").is_ok()); // "abc"
+        assert!(base64_decode("YWI=").is_ok()); // "ab"
+        assert!(base64_decode("YQ==").is_ok()); // "a"
+        assert!(base64_decode("YQ===").is_err());
+        assert!(base64_decode("YWI=AAAA").is_err());
+        assert!(base64_decode("YWJjA").is_err());
+        assert!(base64_decode("YWI==").is_err());
+    }
+
+    #[test]
+    fn apply_custom_rejects_comment_only_or_empty_patches() {
+        let tree = TestTree::new();
+        let config = tree.config("gEnableBmps=1\nEND\n");
+        let app = tree.app();
+        let encoded = base64_encode(b"# just a comment\n   \n");
+        let response = app.execute("apply_custom", Some(&encoded));
+        assert!(!response.success);
+        assert!(response.body.contains("no valid KEY=VALUE"));
+        assert_eq!(fs::read_to_string(&config).unwrap(), "gEnableBmps=1\nEND\n");
+    }
+
+    #[test]
+    fn restore_backup_rejects_empty_backup_without_overwriting_config() {
+        let tree = TestTree::new();
+        let config = tree.config("gEnableBmps=0\nEND\n");
+        fs::write(config.with_file_name("config.ini.bak"), "").unwrap();
+        let app = tree.app();
+        let response = app.execute("restore_backup", None);
+        assert!(!response.success);
+        assert!(response.body.contains("Backup file is empty"));
+        assert_eq!(fs::read_to_string(&config).unwrap(), "gEnableBmps=0\nEND\n");
+    }
+
+    #[test]
+    fn write_config_creates_safety_snapshot() {
+        let tree = TestTree::new();
+        let config = tree.config("gEnableBmps=1\nEND\n");
+        let app = tree.app();
+        let encoded = base64_encode(b"gEnableBmps=0\nEND\n");
+        let response = app.execute("write_config", Some(&encoded));
+        assert!(response.success, "{}", response.body);
+        assert_eq!(fs::read_to_string(&config).unwrap(), "gEnableBmps=0\nEND\n");
+        let snaps = app.snapshot_records().unwrap();
+        assert_eq!(snaps.len(), 1);
+        assert_eq!(snaps[0].label, "auto: before manual edit");
+    }
+
+    #[test]
+    fn diff_config_reports_modified_added_and_removed_keys() {
+        let tree = TestTree::new();
+        let config = tree.config("a=2\nc=3\nEND\n");
+        let app = tree.app();
+        let no_bak = app.execute("diff_config", None);
+        assert!(no_bak.success);
+        assert!(no_bak.body.contains("\"has_backup\":false"));
+
+        fs::write(config.with_file_name("config.ini.bak"), "a=1\nb=2\nEND\n").unwrap();
+        let diff = app.execute("diff_config", None);
+        assert!(diff.success, "{}", diff.body);
+        assert!(diff.body.contains("\"has_backup\":true"));
+        assert!(diff.body.contains("\"changed_count\":3"));
+        assert!(
+            diff.body
+                .contains("\"key\":\"a\",\"stock\":\"1\",\"current\":\"2\",\"kind\":\"modified\"")
+        );
+        assert!(
+            diff.body
+                .contains("\"key\":\"b\",\"stock\":\"2\",\"current\":null,\"kind\":\"removed\"")
+        );
+        assert!(
+            diff.body
+                .contains("\"key\":\"c\",\"stock\":null,\"current\":\"3\",\"kind\":\"added\"")
+        );
+    }
+
+    #[test]
+    fn validate_config_flags_malformed_duplicate_dtim_and_missing_end() {
+        let stock = "gEnableBmps=1\nEND\n";
+        let candidate = "not_a_pair\ngEnableBmps=1\ngEnableBmps=0\ngEnableModulatedDTIM=0\n";
+        let issues = validate_ini_text(candidate, Some(stock));
+        assert!(issues.iter().any(|i| i.message.contains("Malformed line")));
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.message.contains("Duplicate active key 'gEnableBmps'"))
+        );
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.message.contains("gEnableModulatedDTIM=0"))
+        );
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.message.contains("Missing END marker"))
+        );
+
+        let empty_issues = validate_ini_text("   \n", Some(stock));
+        assert!(empty_issues.iter().any(|i| i.severity == "error"));
+
+        let tree = TestTree::new();
+        tree.config("gEnableBmps=1\nEND\n");
+        let app = tree.app();
+        let encoded = base64_encode(b"=bad\nEND\n");
+        let resp = app.execute("validate_config", Some(&encoded));
+        assert!(resp.success);
+        assert!(resp.body.contains("\"valid\":false"));
+        assert!(resp.body.contains("empty key"));
+    }
+
+    #[test]
+    fn repo_patch_profiles_are_complete_and_balanced_keeps_power_saving() {
+        let patches_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .join("patches");
+        if !patches_root.is_dir() {
+            return;
+        }
+        let mut dirs = Vec::new();
+        let generic = patches_root.join("generic_qcom");
+        if generic.is_dir() {
+            dirs.push(generic);
+        }
+        for group in ["devices", "soc"] {
+            let group_dir = patches_root.join(group);
+            if let Ok(entries) = fs::read_dir(group_dir) {
+                for entry in entries.flatten() {
+                    if entry.path().is_dir() {
+                        dirs.push(entry.path());
+                    }
+                }
+            }
+        }
+        assert!(!dirs.is_empty(), "expected at least one patch profile");
+        for dir in dirs {
+            for profile in ["perf.patch", "balanced.patch"] {
+                let path = dir.join(profile);
+                assert!(path.is_file(), "missing {}", path.display());
+                let content = fs::read_to_string(&path).unwrap();
+                let (keys, values) = parse_patch(&content);
+                assert!(!keys.is_empty(), "empty patch {}", path.display());
+                if profile == "balanced.patch" {
+                    assert_ne!(
+                        values.get("gEnableBmps").map(String::as_str),
+                        Some("0"),
+                        "{} disables BMPS in balanced mode",
+                        path.display()
+                    );
+                    assert_ne!(
+                        values.get("gEnableImps").map(String::as_str),
+                        Some("0"),
+                        "{} disables IMPS in balanced mode",
+                        path.display()
+                    );
+                    assert_ne!(
+                        values.get("gDataInactivityTimeout").map(String::as_str),
+                        Some("0"),
+                        "{} disables data inactivity timeout in balanced mode",
+                        path.display()
+                    );
+                    assert_ne!(
+                        values.get("gOptimizedPowerManagement").map(String::as_str),
+                        Some("0"),
+                        "{} disables optimized PM in balanced mode",
+                        path.display()
+                    );
+                }
+            }
+        }
     }
 }

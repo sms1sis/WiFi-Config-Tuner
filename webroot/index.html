@@ -1375,6 +1375,57 @@
             padding: calc(24px + var(--safe-top)) calc(24px + var(--safe-right))
                      calc(24px + var(--safe-bottom)) calc(24px + var(--safe-left));
         }
+
+        /* ---- Config Diff vs Stock & Validation ---- */
+        .diff-list { display: flex; flex-direction: column; gap: 6px; padding: 8px 14px 12px; }
+        .diff-empty {
+            font-size: 0.72rem;
+            color: var(--text-dim);
+            padding: 8px 2px;
+        }
+        .diff-row {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            padding: 7px 9px;
+            border: 1px solid var(--border);
+            border-radius: 6px;
+            font-family: 'Share Tech Mono', monospace;
+            font-size: 0.72rem;
+            overflow: hidden;
+        }
+        .diff-key { color: var(--text); word-break: break-all; }
+        .diff-vals {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            white-space: nowrap;
+            flex-shrink: 0;
+        }
+        .diff-old { color: var(--text-dim); text-decoration: line-through; }
+        .diff-new { color: var(--green); }
+        .diff-badge {
+            font-size: 0.62rem;
+            padding: 1px 5px;
+            border-radius: 4px;
+            text-transform: uppercase;
+            letter-spacing: 0.04em;
+            border: 1px solid currentColor;
+        }
+        .diff-badge.modified { color: var(--amber); }
+        .diff-badge.added    { color: var(--green); }
+        .diff-badge.removed  { color: var(--red); }
+        .val-issue {
+            font-size: 0.7rem;
+            line-height: 1.35;
+            padding: 4px 0;
+            border-bottom: 1px dashed var(--border);
+        }
+        .val-issue:last-child { border-bottom: none; }
+        .val-issue.error   { color: var(--red); }
+        .val-issue.warning { color: var(--amber); }
+        .config-btn-row { flex-wrap: wrap; }
     </style>
 </head>
 <body class="theme-loading no-transitions">
@@ -1612,6 +1663,10 @@
               <svg viewBox="0 0 24 24" fill="currentColor"><path d="M19 8l-4 4h3c0 3.31-2.69 6-6 6a6 6 0 0 1-5.65-4H4.26A8 8 0 0 0 12 20a8 8 0 0 0 8-8h3l-4-4zM6 12c0-3.31 2.69-6 6-6a6 6 0 0 1 5.65 4h2.09A8 8 0 0 0 12 4a8 8 0 0 0-8 8H1l4 4 4-4H6z"/></svg>
               Reload
             </button>
+            <button class="config-btn" data-click="validateEditor">
+              <svg viewBox="0 0 24 24" fill="currentColor"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/></svg>
+              Validate
+            </button>
             <button class="config-btn success" data-click="saveConfig">
               <svg viewBox="0 0 24 24" fill="currentColor"><path d="M17 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V7l-4-4zm-5 16a3 3 0 1 1 0-6 3 3 0 0 1 0 6zm3-10H5V5h10v4z"/></svg>
               Save & Apply
@@ -1622,6 +1677,22 @@
             </button>
           </div>
           <div class="config-status" id="config-status"></div>
+          <div id="config-validation-list" style="padding:0 2px"></div>
+        </div>
+      </div>
+
+      <!-- Diff vs Stock -->
+      <div class="panel">
+        <div class="panel-label" style="display:flex;align-items:center;justify-content:space-between;padding:12px 14px 0">
+          <span>Active Changes vs Stock</span>
+          <button class="config-search-btn" data-click="refreshDiff" title="Refresh diff">
+            <svg viewBox="0 0 24 24" fill="currentColor" width="12" height="12"><path d="M17.65 6.35A7.958 7.958 0 0 0 12 4C7.58 4 4 7.58 4 12s3.58 8 8 8c3.73 0 6.84-2.55 7.73-6h-2.08c-.82 2.33-3.04 4-5.65 4-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg>
+          </button>
+        </div>
+        <div class="panel-body" style="padding:0">
+          <div class="diff-list" id="config-diff-list">
+            <div class="diff-empty">Open Config or tap refresh to compare active settings against stock.</div>
+          </div>
         </div>
       </div>
 
@@ -1957,7 +2028,16 @@ const CUSTOM_PARAMS = [
       offVal: '0', onVal: '1', offLabel: 'OFF', onLabel: 'ON', def: '0' },
     { key: 'gDataInactivityTimeout', label: 'Data Inactivity Timeout', type: 'range',
       desc: 'Milliseconds of inactivity before entering power-save. 0 disables the timeout.',
-      min: 0, max: 1000, step: 50, unit: 'ms', def: '0' },
+      min: 0, max: 1000, step: 50, unit: 'ms', def: '100' },
+    { key: 'gOptimizedPowerManagement', label: 'Optimized Power Management', type: 'toggle',
+      desc: 'Driver-level optimized PM (WCN3980 and newer Qualcomm drivers).',
+      offVal: '0', onVal: '1', offLabel: 'OFF · PERF', onLabel: 'ON · BATTERY', def: '1' },
+    { key: 'gEnableModulatedDTIM', label: 'Modulated DTIM', type: 'range',
+      desc: 'Beacon intervals to sleep while idle (1 = lowest latency, 3+ = best battery). Kept >=1 to avoid firmware asserts.',
+      min: 1, max: 5, step: 1, unit: '', def: '2' },
+    { key: 'gTxPowerCap', label: 'TX Power Cap (Global)', type: 'range',
+      desc: 'Global TX power ceiling in dBm on drivers using gTxPowerCap (e.g. WCN3980/sm6125).',
+      min: 5, max: 20, step: 1, unit: 'dBm', def: '18' },
     { key: 'TxPower2g', label: 'TX Power — 2.4GHz', type: 'range',
       desc: 'Transmit power in dBm. Higher can extend range at the cost of battery/heat.',
       min: 5, max: 20, step: 1, unit: 'dBm', def: '15' },
@@ -1967,6 +2047,15 @@ const CUSTOM_PARAMS = [
     { key: 'gChannelBondingMode24GHz', label: '40MHz Channel Bonding (2.4GHz)', type: 'toggle',
       desc: 'Wider channel means more throughput but more susceptibility to interference.',
       offVal: '0', onVal: '1', offLabel: '20MHz', onLabel: '40MHz', def: '0' },
+    { key: 'WmmIsEnabled', label: 'WMM QoS', type: 'toggle',
+      desc: 'Enable Wi-Fi Multimedia QoS prioritization for voice, video, and gaming.',
+      offVal: '0', onVal: '1', offLabel: 'OFF', onLabel: 'ON', def: '1' },
+    { key: 'McastBcastFilter', label: 'Multicast / Broadcast Filter', type: 'toggle',
+      desc: 'Filter idle mcast/bcast RX packets (3 = filter all for battery, 0 = allow all).',
+      offVal: '0', onVal: '3', offLabel: 'ALLOW (0)', onLabel: 'FILTER (3)', def: '3' },
+    { key: 'FastRoamEnabled', label: 'Fast Roaming', type: 'toggle',
+      desc: 'Legacy fast roaming between APs. Off can reduce scan interruptions while stationary.',
+      offVal: '0', onVal: '1', offLabel: 'OFF', onLabel: 'ON', def: '1' },
     { key: 'gRoamScanOffloadEnabled', label: 'Roam Scan Offload', type: 'toggle',
       desc: 'Let firmware manage roam scans instead of the OS Wi-Fi stack.',
       offVal: '0', onVal: '1', offLabel: 'OFF', onLabel: 'ON', def: '0' },
@@ -1978,6 +2067,7 @@ class App {
         this.processing = false;
         this._statsInFlight = false;
         this._statsTimer = null;
+        this._lastDumpsysWarn = 0;
         this.driverType = 'unknown';
         this.driverName = 'unknown';
         this.customState = {};
@@ -2182,13 +2272,12 @@ class App {
             const r = parseJson(await this.ksu.runAction('apply_mode', mode));
             if (!r) { this.log('PARSE ERROR — no response', 'error'); await this.checkMode(); return; }
             if (r.status === 'success') {
-                this.log(`[CFG] ${r.message} (${r.params_applied ?? '?'} params)`, 'success');
+                this.log(`[CFG] ${r.message} (${r.params_applied ?? '?'} params)`, r.warning === 'stale_live_config' ? 'warning' : 'success');
                 this.updateUIState(mode);
                 this.resetCustomBuilder();
                 if (r.driver_type) { this.driverType = r.driver_type; this.driverName = r.driver_name || this.driverName; this.updateDriverTag(); }
-                if      (this.driverType === 'modular') { this.log('[DRV] MODULAR — triggering reload…', 'info'); setTimeout(() => this.softReset(true), 400); }
-                else if (this.driverType === 'builtin') { this.log('[DRV] BUILT-IN — saved, reboot to apply this change', 'builtin'); this.showRebootBanner(); }
-                else                                    { this.log('[DRV] UNKNOWN — skipping reload', 'warning'); }
+                this._handlePostConfigWrite(r);
+                if (this.configLoaded) this.refreshDiff();
             } else {
                 this.log(`ERROR: ${r.message || 'unknown'}`, 'error');
                 await this.checkMode();
@@ -2234,6 +2323,10 @@ class App {
             document.getElementById('stat-speed').textContent = d.speed || '--';
             document.getElementById('stat-freq').textContent  = d.freq  || '--';
             document.getElementById('stat-ssid').textContent  = d.ssid  || '--';
+            if (d.warning === 'dumpsys_timeout' && Date.now() - this._lastDumpsysWarn > 60000) {
+                this._lastDumpsysWarn = Date.now();
+                this.log('[STATS] dumpsys wifi timed out — pausing fallback for 60s', 'warning');
+            }
         } finally {
             this._statsInFlight = false;
         }
@@ -2257,15 +2350,33 @@ class App {
         finally     { this.$reset.classList.remove('processing'); }
     }
 
+    _handlePostConfigWrite(r) {
+        if (r?.warning === 'stale_live_config') {
+            this.log('[CFG] Live config path does not match overlay inode — reboot required for driver to see changes', 'warning');
+            this.showRebootBanner(this.driverName, 'Live config path differs from module overlay. Config written — reboot required to apply.');
+            return;
+        }
+        if      (this.driverType === 'modular') { this.log('[DRV] MODULAR — triggering reload…', 'info'); setTimeout(() => this.softReset(true), 400); }
+        else if (this.driverType === 'builtin') { this.log('[DRV] BUILT-IN — saved, reboot to apply this change', 'builtin'); this.showRebootBanner(); }
+        else                                    { this.log('[DRV] UNKNOWN — skipping reload', 'warning'); }
+    }
+
     // Banner
-    showRebootBanner(name) {
+    showRebootBanner(name, customDesc) {
         const n = name || this.driverName || 'built-in';
         document.getElementById('reboot-banner-desc').textContent =
-            `Driver (${n}) is kernel-compiled. Config written — full reboot required.`;
+            customDesc || `Driver (${n}) is kernel-compiled. Config written — full reboot required.`;
         this.$banner.classList.add('visible');
     }
 
     async requestReboot() {
+        const ok = await this.confirmAction({
+            title: 'Reboot device?',
+            subject: 'Your phone',
+            message: 'will restart now to apply the updated Wi-Fi configuration.',
+            okLabel: 'Reboot'
+        });
+        if (!ok) return;
         this.log('[SYS] REBOOT REQUESTED…', 'warning');
         const raw = await this.ksu.exec('reboot');
         const r = parseJson(raw);
@@ -2316,10 +2427,13 @@ class App {
         document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
         document.getElementById(`nav-${page}`)?.classList.add('active');
 
-        // Lazy-load raw config editor on first visit to Config
-        if (page === 'config' && !this.configLoaded) {
-            this.configLoaded = true;
-            this.loadConfig();
+        // Lazy-load raw config editor on first visit to Config; always refresh diff
+        if (page === 'config') {
+            if (!this.configLoaded) {
+                this.configLoaded = true;
+                this.loadConfig();
+            }
+            this.refreshDiff();
         }
         // Tools (Custom Profile Builder + Snapshot History) refreshes on every
         // visit — both can change from actions taken on other pages (Dashboard
@@ -2399,12 +2513,33 @@ class App {
     }
 
     // ---- Diagnostics ----
-    exportLog() {
+    async _copyText(text) {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+            try {
+                await navigator.clipboard.writeText(text);
+                return true;
+            } catch { /* fall through to legacy WebView fallback */ }
+        }
+        try {
+            const ta = document.createElement('textarea');
+            ta.value = text;
+            ta.setAttribute('readonly', '');
+            ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0';
+            document.body.appendChild(ta);
+            ta.select();
+            const ok = document.execCommand('copy');
+            document.body.removeChild(ta);
+            return ok;
+        } catch {
+            return false;
+        }
+    }
+
+    async exportLog() {
         const lines = [...this.$log.querySelectorAll('.log-line')].map(el => el.textContent).join('\n');
         if (!lines.trim()) { this.log('[EXPORT] Log is empty', 'warning'); return; }
-        navigator.clipboard.writeText(lines)
-            .then(() => this.log('[EXPORT] Log copied to clipboard', 'success'))
-            .catch(() => this.log('[EXPORT] Clipboard access denied', 'error'));
+        const ok = await this._copyText(lines);
+        this.log(ok ? '[EXPORT] Log copied to clipboard' : '[EXPORT] Clipboard access denied', ok ? 'success' : 'error');
     }
 
     async exportDebugInfo() {
@@ -2422,16 +2557,15 @@ class App {
             const bytes = Uint8Array.from(atob(r.content), c => c.charCodeAt(0));
             text = new TextDecoder().decode(bytes);
         } catch { text = r.content; }
-        navigator.clipboard.writeText(text)
-            .then(() => {
-                if (statusEl) statusEl.textContent = 'Copied to clipboard ✔';
-                setTimeout(() => { if (statusEl) statusEl.textContent = 'Run full diagnostics and copy to clipboard'; }, 3000);
-                this.log('[EXPORT] Debug info copied to clipboard', 'success');
-            })
-            .catch(() => {
-                if (statusEl) statusEl.textContent = 'Clipboard access denied';
-                this.log('[EXPORT] Clipboard access denied', 'error');
-            });
+        const ok = await this._copyText(text);
+        if (ok) {
+            if (statusEl) statusEl.textContent = 'Copied to clipboard ✔';
+            setTimeout(() => { if (statusEl) statusEl.textContent = 'Run full diagnostics and copy to clipboard'; }, 3000);
+            this.log('[EXPORT] Debug info copied to clipboard', 'success');
+        } else {
+            if (statusEl) statusEl.textContent = 'Clipboard access denied';
+            this.log('[EXPORT] Clipboard access denied', 'error');
+        }
     }
 
     // ---- Reset Preferences ----
@@ -2528,11 +2662,16 @@ class App {
         const q = document.getElementById('search-input').value;
         const r = document.getElementById('replace-input').value;
         if (!q) return;
-        const start = this._searchMatches[this._searchIndex];
+        const idx = Math.max(0, Math.min(this._searchIndex, this._searchMatches.length - 1));
+        const start = this._searchMatches[idx];
         const text = editor.value;
         editor.value = text.substring(0, start) + r + text.substring(start + q.length);
-        // Rerun search to update indices
+        // Rerun search and keep position near the replaced occurrence
         this.searchUpdate();
+        if (this._searchMatches.length > 0) {
+            this._searchIndex = Math.min(idx, this._searchMatches.length - 1);
+            document.getElementById('search-count').textContent = `${this._searchIndex + 1}/${this._searchMatches.length}`;
+        }
     }
 
     replaceAll() {
@@ -2575,55 +2714,165 @@ class App {
         }
     }
 
+    _renderValidationIssues(issues) {
+        const container = document.getElementById('config-validation-list');
+        if (!container) return;
+        if (!issues || !issues.length) {
+            container.innerHTML = '';
+            return;
+        }
+        container.innerHTML = issues.map(i => {
+            const loc = i.line ? `L${i.line}: ` : '';
+            return `<div class="val-issue ${escHtml(i.severity)}">${escHtml(i.severity.toUpperCase())} ${escHtml(loc)}${escHtml(i.message)}</div>`;
+        }).join('');
+    }
+
+    async validateEditor() {
+        const status = document.getElementById('config-status');
+        const content = document.getElementById('config-editor').value;
+        if (!content.trim()) {
+            status.style.color = 'var(--red)';
+            status.textContent = 'Editor is empty — nothing to validate.';
+            this._renderValidationIssues([]);
+            return null;
+        }
+        status.style.color = 'var(--cyan)';
+        status.textContent = 'Validating…';
+        const b64 = bytesToBase64(new TextEncoder().encode(content));
+        const r = parseJson(await this.ksu.runAction('validate_config', b64));
+        if (!r || r.status !== 'success') {
+            status.style.color = 'var(--red)';
+            status.textContent = r?.message || 'Validation failed';
+            return null;
+        }
+        const issues = r.issues || [];
+        this._renderValidationIssues(issues);
+        if (!issues.length) {
+            status.style.color = 'var(--green)';
+            status.textContent = 'Validation passed — no issues found.';
+        } else if (!r.valid) {
+            status.style.color = 'var(--red)';
+            status.textContent = `Validation failed (${issues.length} issue${issues.length === 1 ? '' : 's'}).`;
+        } else {
+            status.style.color = 'var(--amber)';
+            status.textContent = `Valid with ${issues.length} warning${issues.length === 1 ? '' : 's'}.`;
+        }
+        return r;
+    }
+
+    async refreshDiff() {
+        const container = document.getElementById('config-diff-list');
+        if (!container) return;
+        const r = parseJson(await this.ksu.runAction('diff_config'));
+        if (!r || r.status !== 'success') {
+            container.innerHTML = `<div class="diff-empty">${escHtml(r?.message || 'Failed to compute diff.')}</div>`;
+            return;
+        }
+        if (!r.has_backup) {
+            container.innerHTML = '<div class="diff-empty">No stock backup (.bak) yet — apply a profile or save once to enable diff.</div>';
+            return;
+        }
+        const changes = r.changes || [];
+        if (!changes.length) {
+            container.innerHTML = '<div class="diff-empty">Active config matches stock backup (0 differences).</div>';
+            return;
+        }
+        container.innerHTML = changes.map(c => {
+            const oldVal = c.stock === null ? '—' : c.stock;
+            const newVal = c.current === null ? '—' : c.current;
+            return `
+                <div class="diff-row">
+                    <span class="diff-key">${escHtml(c.key)}</span>
+                    <span class="diff-vals">
+                        <span class="diff-old">${escHtml(oldVal)}</span>
+                        <span>→</span>
+                        <span class="diff-new">${escHtml(newVal)}</span>
+                        <span class="diff-badge ${escHtml(c.kind)}">${escHtml(c.kind)}</span>
+                    </span>
+                </div>`;
+        }).join('');
+    }
+
     async saveConfig() {
+        if (this.processing) return;
         const status = document.getElementById('config-status');
         const editor = document.getElementById('config-editor');
         const content = editor.value;
-        if (!content.trim()) { status.textContent = 'Editor is empty — nothing to save.'; return; }
-        status.style.color = 'var(--cyan)';
-        status.textContent = 'Saving…';
-        // Encode as base64 to avoid shell escaping issues with special characters
-        const encoded = new TextEncoder().encode(content);
-        const b64 = bytesToBase64(encoded);
-        const r = parseJson(await this.ksu.runAction('write_config', b64));
-        if (r && r.status === 'success') {
-            status.style.color = 'var(--green)';
-            status.textContent = `Saved. ${r.lines} lines written.`;
-            this.log('[CFG] Custom config saved — reboot or reload driver to apply', 'success');
-            if (this.driverType === 'modular') {
-                this.log('[DRV] Triggering driver reload…', 'info');
-                setTimeout(() => this.softReset(true), 400);
-            } else {
-                this.showRebootBanner();
+        if (!content.trim()) { status.style.color = 'var(--red)'; status.textContent = 'Editor is empty — nothing to save.'; return; }
+        this.processing = true;
+        try {
+            const validation = await this.validateEditor();
+            if (validation && !validation.valid) {
+                this.log('[CFG] Save blocked — fix validation errors first', 'error');
+                return;
             }
-        } else {
-            status.style.color = 'var(--red)';
-            status.textContent = r?.message || 'Save failed';
-            this.log(`[CFG] Save failed: ${r?.message}`, 'error');
+            if (validation && validation.issues?.length) {
+                const ok = await this.confirmAction({
+                    title: 'Save with warnings?',
+                    subject: `${validation.issues.length} warning(s)`,
+                    message: 'were found in WCNSS_qcom_cfg.ini. Save anyway?',
+                    okLabel: 'Save Anyway'
+                });
+                if (!ok) return;
+            }
+            status.style.color = 'var(--cyan)';
+            status.textContent = 'Saving…';
+            // Encode as base64 to avoid shell escaping issues with special characters
+            const encoded = new TextEncoder().encode(content);
+            const b64 = bytesToBase64(encoded);
+            const r = parseJson(await this.ksu.runAction('write_config', b64));
+            if (r && r.status === 'success') {
+                status.style.color = r.warning === 'stale_live_config' ? 'var(--amber)' : 'var(--green)';
+                status.textContent = r.warning === 'stale_live_config'
+                    ? `Saved (${r.lines} lines). Reboot required — live config is stale.`
+                    : `Saved. ${r.lines} lines written.`;
+                this.log(`[CFG] ${r.message || 'Custom config saved'}`, r.warning === 'stale_live_config' ? 'warning' : 'success');
+                this._handlePostConfigWrite(r);
+                await this.refreshDiff();
+                await this.refreshSnapshots();
+            } else {
+                status.style.color = 'var(--red)';
+                status.textContent = r?.message || 'Save failed';
+                this.log(`[CFG] Save failed: ${r?.message}`, 'error');
+            }
+        } finally {
+            this.processing = false;
         }
     }
 
     async restoreBackup() {
+        if (this.processing) return;
+        const ok = await this.confirmAction({
+            title: 'Restore stock backup?',
+            subject: 'WCNSS_qcom_cfg.ini',
+            message: 'will be replaced with the original stock backup and mode will reset to Stock. A safety snapshot will be created.',
+            okLabel: 'Restore'
+        });
+        if (!ok) return;
+        this.processing = true;
         const status = document.getElementById('config-status');
         status.style.color = 'var(--cyan)';
         status.textContent = 'Restoring backup…';
-        const r = parseJson(await this.ksu.runAction('restore_backup'));
-        if (r && r.status === 'success') {
-            this.log('[CFG] Stock backup restored — active mode set to Stock', 'success');
-            await this.loadConfig();
-            status.style.color = 'var(--green)';
-            status.textContent = 'Stock backup restored — active mode set to Stock.';
-            await this.checkMode();
-            await this.refreshSnapshots();
-            if (this.driverType === 'modular') {
-                this.log('[DRV] Triggering driver reload…', 'info');
-                setTimeout(() => this.softReset(true), 400);
-            } else if (this.driverType === 'builtin') {
-                this.showRebootBanner();
+        try {
+            const r = parseJson(await this.ksu.runAction('restore_backup'));
+            if (r && r.status === 'success') {
+                this.log(`[CFG] ${r.message || 'Stock backup restored — active mode set to Stock'}`, r.warning === 'stale_live_config' ? 'warning' : 'success');
+                this._renderValidationIssues([]);
+                await this.loadConfig();
+                status.style.color = r.warning === 'stale_live_config' ? 'var(--amber)' : 'var(--green)';
+                status.textContent = r.warning === 'stale_live_config'
+                    ? 'Stock backup restored. Reboot required — live config is stale.'
+                    : 'Stock backup restored — active mode set to Stock.';
+                await this.checkMode();
+                await this.refreshSnapshots();
+                await this.refreshDiff();
+                this._handlePostConfigWrite(r);
+            } else {
+                status.style.color = 'var(--red)';
+                status.textContent = r?.message || 'Restore failed';
             }
-        } else {
-            status.style.color = 'var(--red)';
-            status.textContent = r?.message || 'Restore failed';
+        } finally {
+            this.processing = false;
         }
     }
 
@@ -2701,24 +2950,33 @@ class App {
     }
 
     async restoreSnapshot(id) {
+        if (this.processing) return;
+        this.processing = true;
         this.setSnapshotStatus('Restoring snapshot…', 'var(--cyan)');
         this.log(`[SNAP] Restoring ${id}…`, 'info');
-        const r = parseJson(await this.ksu.runAction('snapshot_restore', id));
-        if (r && r.status === 'success') {
-            this.setSnapshotStatus('Snapshot restored — active mode synced.', 'var(--green)');
-            this.log(`[SNAP] Restored${r.mode ? ` (mode: ${r.mode})` : ''} — a safety snapshot of the previous state was saved`, 'success');
-            await this.checkMode();
-            if (this.configLoaded) await this.loadConfig();
-            await this.refreshSnapshots();
-            if (this.driverType === 'modular') {
-                this.log('[DRV] Triggering driver reload…', 'info');
-                setTimeout(() => this.softReset(true), 400);
-            } else if (this.driverType === 'builtin') {
-                this.showRebootBanner();
+        try {
+            const r = parseJson(await this.ksu.runAction('snapshot_restore', id));
+            if (r && r.status === 'success') {
+                this.setSnapshotStatus(
+                    r.warning === 'stale_live_config'
+                        ? 'Snapshot restored. Reboot required — live config is stale.'
+                        : 'Snapshot restored — active mode synced.',
+                    r.warning === 'stale_live_config' ? 'var(--amber)' : 'var(--green)'
+                );
+                this.log(`[SNAP] Restored${r.mode ? ` (mode: ${r.mode})` : ''} — a safety snapshot of the previous state was saved`, r.warning === 'stale_live_config' ? 'warning' : 'success');
+                await this.checkMode();
+                if (this.configLoaded) {
+                    await this.loadConfig();
+                    await this.refreshDiff();
+                }
+                await this.refreshSnapshots();
+                this._handlePostConfigWrite(r);
+            } else {
+                this.setSnapshotStatus(r?.message || 'Restore failed', 'var(--red)');
+                this.log(`[SNAP] Restore failed: ${r?.message}`, 'error');
             }
-        } else {
-            this.setSnapshotStatus(r?.message || 'Restore failed', 'var(--red)');
-            this.log(`[SNAP] Restore failed: ${r?.message}`, 'error');
+        } finally {
+            this.processing = false;
         }
     }
 
@@ -2905,17 +3163,19 @@ class App {
             const b64 = bytesToBase64(new TextEncoder().encode(text));
             const r = parseJson(await this.ksu.runAction('apply_custom', b64));
             if (r && r.status === 'success') {
-                status.style.color = 'var(--green)';
+                status.style.color = r.warning === 'stale_live_config' ? 'var(--amber)' : 'var(--green)';
                 status.textContent = r.message;
-                this.log(`[CUSTOM] ${r.message}`, 'success');
+                this.log(`[CUSTOM] ${r.message}`, r.warning === 'stale_live_config' ? 'warning' : 'success');
                 this.customDirty = false; // what's on screen is now what's saved
                 this.updateUIState('custom');
                 this.updateCustomHint();
                 if (r.driver_type) { this.driverType = r.driver_type; this.driverName = r.driver_name || this.driverName; this.updateDriverTag(); }
-                if      (this.driverType === 'modular') { this.log('[DRV] MODULAR — triggering reload…', 'info'); setTimeout(() => this.softReset(true), 400); }
-                else if (this.driverType === 'builtin') { this.log('[DRV] BUILT-IN — saved, reboot to apply this change', 'builtin'); this.showRebootBanner(); }
+                this._handlePostConfigWrite(r);
                 await this.refreshSnapshots();
-                if (this.configLoaded) await this.loadConfig();
+                if (this.configLoaded) {
+                    await this.loadConfig();
+                    await this.refreshDiff();
+                }
             } else {
                 status.style.color = 'var(--red)';
                 status.textContent = r?.message || 'Apply failed';

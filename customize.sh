@@ -111,7 +111,7 @@ fi
 if [ -n "$CONFIG_SRC" ] && [ "${CONFIG_SRC#/data/}" = "$CONFIG_SRC" ]; then
     OLD_BAK="$OLD_MODULE/system/${CONFIG_SRC#/}.bak"
     NEW_CFG="$MODPATH/system/${CONFIG_SRC#/}"
-    if [ -f "$OLD_BAK" ]; then
+    if [ -s "$OLD_BAK" ]; then
         cp "$OLD_BAK" "$NEW_CFG.bak"
         # A saved profile is re-applied below, so start it from stock.
         case "$SAVED_MODE" in
@@ -244,8 +244,11 @@ elif [ "$CAN_PROMPT" = "1" ] && [ -f "$PATCH_DIR/perf.patch" ] && [ -f "$PATCH_D
         ui_print "- Profile: Stock (no changes applied)"
     else
         ui_print "- Applying ${CHOSEN} profile..."
-        "$MODPATH/wct-backend" apply_mode "$CHOSEN" >/dev/null 2>&1
-        ui_print "  Done — change anytime from the app"
+        if "$MODPATH/wct-backend" apply_mode "$CHOSEN" >/dev/null 2>&1; then
+            ui_print "  Done — change anytime from the app"
+        else
+            ui_print "! Could not apply ${CHOSEN} now; check the app after reboot"
+        fi
     fi
 else
     ui_print "- Profile selection needs button input, which isn't available"
