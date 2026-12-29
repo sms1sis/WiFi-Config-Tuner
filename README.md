@@ -3,7 +3,7 @@
 > **Generic Qualcomm Edition** — Rust-powered, patch-based Wi-Fi tuning for Qualcomm Android devices, managed through a clean WebUI inside your root manager.
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-v7.4.0-blue?style=flat-square"/>
+  <img src="https://img.shields.io/badge/version-v7.5.0-blue?style=flat-square"/>
   <img src="https://img.shields.io/badge/platform-Qualcomm-red?style=flat-square"/>
   <img src="https://img.shields.io/badge/root-Universal-orange?style=flat-square"/>
   <img src="https://img.shields.io/badge/license-GPL--3.0-green?style=flat-square"/>
@@ -211,6 +211,7 @@ The WebUI is accessible directly from your root manager and shows:
 - **Edge-to-edge layout** — on managers that support `insets.css`
 - **Snapshot History** — timestamped rollback points on the Tools page, see below
 - **Custom Profile Builder** — guided parameter editor on the Tools page, see below
+- **Config Editor, Validation & Diff** — raw `WCNSS_qcom_cfg.ini` editor with search/replace, syntax/safety validation, and an **Active Changes vs Stock** diff view on the Config page
 - **Log box** — timestamped, colour-coded log of every action taken
 
 ---
@@ -219,7 +220,7 @@ The WebUI is accessible directly from your root manager and shows:
 
 The Tools page keeps a rolling history of your `WCNSS_qcom_cfg.ini`, so tuning is never a one-way door:
 
-- **Automatic checkpoints** — a snapshot is saved before every real mode change (Perf/Balanced/Stock) and before every Custom Profile apply.
+- **Automatic checkpoints** — a snapshot is saved before every real mode change (Perf/Balanced/Stock), before every Custom Profile apply, and before raw Config editor saves.
 - **Manual checkpoints** — tap **Save** with an optional label before hand-editing the raw config.
 - Each entry shows its mode, a relative timestamp, and size; **Restore** and **Delete** are one tap each.
 - Restoring a snapshot restores the config, the active mode, and the saved Custom Profile together. It first saves a safety snapshot of the state you're restoring *from* — a rollback is always itself undoable.
@@ -232,7 +233,7 @@ The Tools page keeps a rolling history of your `WCNSS_qcom_cfg.ini`, so tuning i
 
 A guided alternative to hand-editing the raw `.ini` for people who just want to tune one or two values, available on its own **Tools** tab (between Dashboard and Config):
 
-- Exposes 7 known parameters: `gEnableBmps`, `gEnableImps`, `gDataInactivityTimeout`, `TxPower2g`, `TxPower5g`, `gChannelBondingMode24GHz`, `gRoamScanOffloadEnabled`.
+- Exposes 13 known parameters: `gEnableBmps`, `gEnableImps`, `gDataInactivityTimeout`, `gOptimizedPowerManagement`, `gEnableModulatedDTIM`, `gTxPowerCap`, `TxPower2g`, `TxPower5g`, `gChannelBondingMode24GHz`, `WmmIsEnabled`, `McastBcastFilter`, `FastRoamEnabled`, `gRoamScanOffloadEnabled`.
 - Each has its own **include** switch — only the parameters you turn on are written to the config; settings managed by any profile otherwise return to stock. Manual edits to other keys are kept.
 - Selections persist in `/data/adb/wcs/custom.patch` and are **re-applied automatically on boot**, the same as Perf/Balanced.
 - Apply from the Dashboard's 4th profile button (**Custom**, jumps straight to the Tools tab) or directly from the Tools tab.

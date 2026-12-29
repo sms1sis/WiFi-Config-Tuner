@@ -1,3 +1,18 @@
+## v7.5.0
+
+### Features
+- **Active Changes vs Stock (`diff_config`)**: Added a backend diff action and a live diff panel on the **Config** tab showing `modified`, `added`, and `removed` active keys compared to the stock `.bak` backup.
+- **Config Validation (`validate_config`)**: Added a **Validate** button and automatic pre-save check in the Config editor to flag empty files, empty keys, malformed lines, duplicate active keys, missing `END` markers, and WCN3980-unsafe `gEnableModulatedDTIM=0` / `gMaxLIModulatedDTIM=0`.
+- **Expanded Custom Profile Builder**: Added opt-in controls for `gOptimizedPowerManagement`, `gEnableModulatedDTIM` (`1..=5`), `gTxPowerCap`, `WmmIsEnabled`, `McastBcastFilter`, and `FastRoamEnabled`.
+
+### Fixes
+- **Crash-safe backups & stock restores**: `backup_once` writes `.bak` atomically; `restore_backup` and `apply_mode("stock")` reject empty backups and write via `write_config_file` (atomic when unmounted, inode-preserving when bind-mounted).
+- **Raw editor safety snapshot**: `write_config` now creates an `auto: before manual edit` snapshot before overwriting the config.
+- **Input & parsing hardening**: `apply_custom` rejects comment-only / zero-parameter patches; `parse_patch` trims whitespace around values; `base64_decode` rejects malformed padding/lengths; `stats()` filters invalid `wpa_cli` sentinel values (`RSSI <= -127`, `LINKSPEED <= 0`, `FREQUENCY <= 0`).
+- **Installer hardening**: `customize.sh` only carries over non-empty `.bak` files (`-s`) and checks `apply_mode` exit status after volume-key profile selection.
+- **WebUI reliability**: Surfaces `stale_live_config` (showing the reboot banner instead of reloading a stale mount) and `dumpsys_timeout` warnings; adds confirmation modals for **Reboot Now** and **Restore Stock Backup**; guards config/snapshot writes against concurrent taps; adds an `execCommand('copy')` fallback for Android WebViews.
+- **Balanced patch tuning (`ginkgo` / `sm6125`)**: Tuned `gDataInactivityTimeout=100` and scan timings (`30`/`15`/`30`) to sit between Stock and Performance.
+
 ## v7.4.0
 
 ### Internal
