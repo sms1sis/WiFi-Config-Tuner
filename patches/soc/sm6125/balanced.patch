@@ -5,7 +5,7 @@
 # Moderate power-saving
 gEnableBmps=1
 gEnableImps=1
-gDataInactivityTimeout=200
+gDataInactivityTimeout=100
 gOptimizedPowerManagement=1
 
 # DTIM: 2 is a good middle ground (sleep 2 beacon intervals)
@@ -34,10 +34,10 @@ WmmIsEnabled=1
 # Keep multicast/broadcast filtering on (saves battery on idle)
 McastBcastFilter=3
 
-# Scan timing — stock values are fine for balanced
-gActiveMaxChannelTime=40
-gActiveMinChannelTime=20
-active_max_channel_time_2g=40
+# Scan timing — midpoint between stock (40/20) and perf (20/10)
+gActiveMaxChannelTime=30
+gActiveMinChannelTime=15
+active_max_channel_time_2g=30
 adaptive_dwell_mode_enabled=1
 hostscan_adaptive_dwell_mode=1
 
