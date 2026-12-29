@@ -1032,21 +1032,21 @@
         /* Config page — edge-to-edge, no max-width centering */
         /* Config page — edge-to-edge with visible frame */
         #page-config {
-            padding: 12px 12px 0;
+            padding: 12px 12px 12px;
         }
         #page-config .page-container {
             max-width: 100%;
-            gap: 0;
+            gap: 12px;
             padding: 0;
-            flex: 1;
+            flex: 1 0 auto;
         }
         #page-config .header {
-            padding: 4px 4px 10px;
+            padding: 4px 4px 2px;
         }
         #page-config .panel.config-main-panel {
             display: flex;
             flex-direction: column;
-            flex: 1;
+            flex: 1 0 auto;
             border-radius: 4px;
         }
         #page-config .panel.config-main-panel .panel-label {
@@ -1054,14 +1054,16 @@
         }
         #page-config .panel.config-main-panel .panel-body {
             padding: 8px 0 0;
-            flex: 1;
+            flex: 1 0 auto;
             display: flex;
             flex-direction: column;
         }
         #page-config .config-textarea {
-            flex: 1;
-            min-height: 0;
-            max-height: none;
+            flex: 1 1 auto;
+            min-height: 280px;
+            max-height: 55vh;
+            overflow-y: auto;
+            -webkit-overflow-scrolling: touch;
             resize: none;
             border-left: none;
             border-right: none;
@@ -1377,7 +1379,15 @@
         }
 
         /* ---- Config Diff vs Stock & Validation ---- */
-        .diff-list { display: flex; flex-direction: column; gap: 6px; padding: 8px 14px 12px; }
+        .diff-list {
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+            padding: 8px 14px 12px;
+            max-height: 35vh;
+            overflow-y: auto;
+            -webkit-overflow-scrolling: touch;
+        }
         .diff-empty {
             font-size: 0.72rem;
             color: var(--text-dim);
@@ -1394,6 +1404,7 @@
             font-family: 'Share Tech Mono', monospace;
             font-size: 0.72rem;
             overflow: hidden;
+            flex-shrink: 0;
         }
         .diff-key { color: var(--text); word-break: break-all; }
         .diff-vals {
@@ -1640,7 +1651,7 @@
             <svg viewBox="0 0 24 24" fill="currentColor" width="12" height="12"><path d="M15.5 14h-.79l-.28-.27A6.471 6.471 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></svg>
           </button>
         </div>
-        <div class="panel-body" style="display:flex;flex-direction:column;flex:1;gap:0">
+        <div class="panel-body" style="display:flex;flex-direction:column;gap:0">
 
           <!-- Search Bar -->
           <div class="config-search-bar" id="config-search-bar">
